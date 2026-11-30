@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Cleaned, Stabilized, Auto-Save on Auto Load + Full Team/TeamColor Check)
+-- XStarXHub | WindUI Script (Cleaned, Stabilized + Auto-Save on Auto Load + Aimbot)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -147,57 +147,6 @@ local function destroyDraw(d)
 		pcall(function() d.Visible = false end)
 		pcall(function() if type(d.Remove) == "function" then d:Remove() end end)
 	end
-end
-
--- ================= TEAM & TEAMCOLOR CLASSIFICATION =================
-local TEAM_COLORS = {
-	Teammate = Color3.fromRGB(0, 255, 100),
-	Neutral = Color3.fromRGB(255, 220, 0),
-	Enemy = Color3.fromRGB(255, 50, 50),
-}
-
-local function getRelation(other)
-	if not other or not Player then return "Enemy" end
-	if other == Player then return "Teammate" end
-
-	local myTeam = Player.Team
-	local theirTeam = other.Team
-	local myColor = Player.TeamColor
-	local theirColor = other.TeamColor
-
-	local hasTeamBoth = (myTeam ~= nil and theirTeam ~= nil)
-	local hasColorBoth = (myColor ~= nil and theirColor ~= nil)
-
-	if hasTeamBoth and myTeam == theirTeam then
-		return "Teammate"
-	end
-	if hasColorBoth and myColor == theirColor then
-		return "Teammate"
-	end
-
-	-- Nếu game có dùng team/teamcolor nhưng một bên không thuộc team hoặc ở trạng thái neutral/nil
-	if (myTeam ~= nil or theirTeam ~= nil) then
-		if not hasTeamBoth then
-			return "Neutral"
-		end
-		return "Enemy"
-	end
-
-	if (myColor ~= nil or theirColor ~= nil) then
-		if not hasColorBoth then
-			return "Neutral"
-		end
-		return "Enemy"
-	end
-
-	-- Fallback nếu game hoàn toàn không dùng Team / TeamColor
-	return "Enemy"
-end
-
-local function isEnemyTarget(other)
-	if not other or other == Player then return false end
-	if not S.Team then return true end
-	return getRelation(other) == "Enemy"
 end
 
 -- ================= AUTO SCALE UI BY DEVICE SCREEN =================
@@ -376,7 +325,7 @@ end
 
 local function evalTarget(cam, myHRP, ctr, rad, other)
 	if not other or other == Player then return nil end
-	if not isEnemyTarget(other) then return nil end
+	if S.Team and Player.Team and other.Team and other.Team == Player.Team then return nil end
 	local c = other.Character
 	local h = c and c:FindFirstChildOfClass("Humanoid")
 	local pt = resolvePart(c)
@@ -402,7 +351,7 @@ local function getTarget(rad)
 	if S.AutoUnlock and C.Locked then
 		local lc = C.Locked.Character
 		local lh = lc and lc:FindFirstChildOfClass("Humanoid")
-		if not lc or not lh or lh.Health <= 0 or not isEnemyTarget(C.Locked) then C.Locked = nil end
+		if not lc or not lh or lh.Health <= 0 then C.Locked = nil end
 	end
 	if S.Sticky and C.Locked then
 		local st = evalTarget(cam, myHRP, ctr, rad, C.Locked)
@@ -483,16 +432,6 @@ local function restorePart(part)
 	C.OrigParts[part] = nil
 end
 
-local function restoreCharHitbox(c)
-	if not c then return end
-	for _, n in ipairs({ "Head", "HumanoidRootPart" }) do
-		local p = c:FindFirstChild(n)
-		if p and C.OrigParts[p] then
-			restorePart(p)
-		end
-	end
-end
-
 local function expandPart(part, scale, baseSize)
 	if unloaded or not part or not part:IsA("BasePart") then return end
 	saveOrigPart(part)
@@ -526,21 +465,17 @@ local function updHitbox()
 	for _, o in ipairs(Players:GetPlayers()) do
 		if o ~= Player and o.Character then
 			local c = o.Character
-			if not isEnemyTarget(o) then
-				restoreCharHitbox(c)
-			else
-				local head = c:FindFirstChild("Head")
-				local root = c:FindFirstChild("HumanoidRootPart")
-				if useHead and head then
-					expandPart(head, S.HitScale, Vector3.new(2, 1, 1))
-				elseif head and C.OrigParts[head] then
-					restorePart(head)
-				end
-				if useBody and root then
-					expandPart(root, S.HitScale, Vector3.new(2, 2, 1))
-				elseif root and C.OrigParts[root] then
-					restorePart(root)
-				end
+			local head = c:FindFirstChild("Head")
+			local root = c:FindFirstChild("HumanoidRootPart")
+			if useHead and head then
+				expandPart(head, S.HitScale, Vector3.new(2, 1, 1))
+			elseif head and C.OrigParts[head] then
+				restorePart(head)
+			end
+			if useBody and root then
+				expandPart(root, S.HitScale, Vector3.new(2, 2, 1))
+			elseif root and C.OrigParts[root] then
+				restorePart(root)
 			end
 		end
 	end
@@ -625,22 +560,14 @@ local function updEsp()
 				if not onScreen or pos.Z <= 0 or dist > S.EspMax then
 					hideEsp(obj)
 				else
-					local rel = getRelation(o)
-					local relCol = TEAM_COLORS[rel] or TEAM_COLORS.Enemy
 					local sf = 1 / (pos.Z * tanHalf * 2)
 					local w = math.clamp(4 * sf * 600, 20, 400)
 					local hh = math.clamp(6 * sf * 600, 30, 600)
 					local x, y = pos.X - w / 2, pos.Y - hh / 2
-
-					if obj.Box then obj.Box.Size, obj.Box.Position, obj.Box.Color, obj.Box.Visible = Vector2.new(w, hh), Vector2.new(x, y), relCol, S.EspBox end
+					if obj.Box then obj.Box.Size, obj.Box.Position, obj.Box.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox end
 					if obj.Outline then obj.Outline.Size, obj.Outline.Position, obj.Outline.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox and S.EspOut end
-					if obj.Fill then obj.Fill.Size, obj.Fill.Position, obj.Fill.Color, obj.Fill.Visible = Vector2.new(w, hh), Vector2.new(x, y), relCol, S.EspFill end
-					if obj.Name then
-						obj.Name.Position = Vector2.new(pos.X, y - 14)
-						obj.Name.Text = string.format("%s [%s]", o.DisplayName, rel)
-						obj.Name.Color = relCol
-						obj.Name.Visible = S.EspName
-					end
+					if obj.Fill then obj.Fill.Size, obj.Fill.Position, obj.Fill.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspFill end
+					if obj.Name then obj.Name.Position, obj.Name.Text, obj.Name.Visible = Vector2.new(pos.X, y - 14), o.DisplayName, S.EspName end
 
 					local pct = math.clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
 					local bx = x - 5
@@ -656,7 +583,6 @@ local function updEsp()
 					if obj.Tracer then
 						obj.Tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
 						obj.Tracer.To = Vector2.new(pos.X, y + hh / 2)
-						obj.Tracer.Color = relCol
 						obj.Tracer.Visible = S.EspTrace
 					end
 				end
@@ -1301,7 +1227,7 @@ end
 CombatTab:Section({ Title = "Aimbot" })
 UI.aim_toggle = CombatTab:Toggle({ Title = "Enable Aimbot", Value = S.Aim, Callback = function(v)
 	if unloaded or syncingUi then return end
-	S.Aim = v; if not v then S.Holding = false; C.Locked = nil; hideAimVis() end
+	S.Aim = v; if not v then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
 end })
 UI.aim_hold = CombatTab:Toggle({ Title = "Aimbot Hold Mode (Q)", Value = S.Hold, Callback = function(v)
 	if unloaded or syncingUi then return end
@@ -1330,13 +1256,13 @@ UI.aim_smooth = CombatTab:Input({
 	end,
 })
 UI.aim_team = CombatTab:Toggle({
-	Title = "Team Check (Team & TeamColor)", Value = S.Team,
+	Title = "Team Check", Value = S.Team,
 	Callback = function(v)
 		if unloaded or syncingUi then return end
 		S.Team = v
-		if v and C.Locked and not isEnemyTarget(C.Locked) then C.Locked = nil end
-		updHitbox()
-		refEsp()
+		if v and C.Locked and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team then
+			C.Locked = nil
+		end
 	end,
 })
 UI.aim_wall = CombatTab:Toggle({ Title = "Wall Check", Value = S.Wall, Callback = function(v) if not unloaded and not syncingUi then S.Wall = v end end })
@@ -1355,7 +1281,7 @@ UI.aim_pred_amount = CombatTab:Input({
 UI.aim_trig = CombatTab:Toggle({ Title = "Triggerbot", Value = S.Trig, Callback = function(v) if not unloaded and not syncingUi then S.Trig = v end end })
 UI.aim_fov_vis = CombatTab:Toggle({ Title = "Show FOV Circle", Value = S.ShowFov, Callback = function(v)
 	if unloaded or syncingUi then return end
-	S.ShowFov = v; updAimVis()
+	S.ShowFov = v; if not v and C.Circle then C.Circle.Visible = false end; updAimVis()
 end })
 UI.aim_line_vis = CombatTab:Toggle({ Title = "Show Target Line", Value = S.ShowLine, Callback = function(v)
 	if unloaded or syncingUi then return end
@@ -1731,4 +1657,4 @@ end
 stepJumpPower()
 applyAutoUiScale(true)
 
-print("XStarXHub (WindUI + Stabilized + Full Team Check) loaded")
+print("XStarXHub (WindUI + Stabilized + Aimbot) loaded")
