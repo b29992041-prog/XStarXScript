@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Combat, Visuals, Movement Tech, Scripts Tab, Multi-Config + Auto Load, Auto Scale UI, Unload Hub)
+-- XStarXHub | WindUI Script (Cleaned, Stabilized + Auto-Save on Auto Load)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -13,7 +13,9 @@ local unloaded = false
 local conns = {}
 
 local function track(conn)
-	if conn then table.insert(conns, conn) end
+	if conn then
+		table.insert(conns, conn)
+	end
 	return conn
 end
 
@@ -38,11 +40,11 @@ local S = {
 	ShowFov = true, FovFill = false, FovCol = Color3.fromRGB(255, 255, 255), FovR = 140, Smooth = 5,
 	ShowLine = true, ShowBox = true, ShowInfo = true, Trig = false, TrigMs = 80,
 	-- Combat settings (Hitbox Head/Body)
-	Hitbox = false, HitScale = 1, HitTarget = "Both", -- "Both" (Head + Body), "Head", "HumanoidRootPart"
+	Hitbox = false, HitScale = 1, HitTarget = "Both",
 	-- Visuals settings (ESP)
 	Esp = false, EspBox = true, EspFill = false, EspOut = true, EspTrace = false,
 	EspName = true, EspHp = true, EspDist = true, EspMax = 1000,
-	-- Movement tech settings (Persistent Jump Height, CFrame Walkspeed, Float, NoClip, Fly, Anti-AFK)
+	-- Movement tech settings
 	JumpPower = 50,
 	InfJ = false,
 	NoClip = false,
@@ -69,20 +71,17 @@ local C = {
 	Locked = nil, LastLost = 0, LastTrig = 0, LastRand = 0, RandPart = "Head",
 	Circle = nil, Line = nil, Box = nil, Label = nil,
 	MemConfigs = {}, MemMeta = { AutoLoad = false, AutoLoadName = "default" },
-	LastVp = Vector2.zero,
+	LastVp = Vector2.zero, LastScale = nil,
 }
 
--- Raycast filter for Wall Check (excludes local player and target character)
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
 
--- Helper getters for Character, Humanoid, and HumanoidRootPart
-local char = function() return Player and Player.Character end
-local hum = function() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
-local hrp = function() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function char() return Player and Player.Character end
+local function hum() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function hrp() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
 
--- Parse decimal/infinite numeric input safely (supports "." and ",")
 local function parseNum(v, default, minVal, maxVal)
 	if type(v) == "number" then
 		if v ~= v or v == math.huge or v == -math.huge then return default end
@@ -101,7 +100,6 @@ local function parseNum(v, default, minVal, maxVal)
 	return n
 end
 
--- Parse "x, y, z" into a Vector3 with decimal support and no hard cap
 local function parseVec3(v, default)
 	if typeof(v) == "Vector3" then return v end
 	if type(v) ~= "string" then return default end
@@ -120,24 +118,25 @@ local function parseVec3(v, default)
 	return default
 end
 
--- Check whether Drawing API is available in the current executor
 local function drawOk()
 	if C.DrawOk == nil then
 		C.DrawOk = pcall(function()
 			if not Drawing or not Drawing.new then error() end
-			local t = Drawing.new("Square"); t:Remove()
+			local t = Drawing.new("Square")
+			t:Remove()
 			return true
 		end)
 	end
 	return C.DrawOk
 end
 
--- Create a Drawing object and apply initial properties
 local function mkDraw(cls, props)
 	if unloaded or not drawOk() then return nil end
 	local ok, d = pcall(function()
 		local o = Drawing.new(cls)
-		for k, v in pairs(props or {}) do o[k] = v end
+		for k, v in pairs(props or {}) do
+			o[k] = v
+		end
 		return o
 	end)
 	return ok and d or nil
@@ -167,10 +166,9 @@ end
 local function isHubScreenGui(gui)
 	if not gui or not gui:IsA("ScreenGui") then return false end
 	local n = gui.Name:lower()
-	if n:find("windui") or n:find("xstarxhub") then
-		return true
-	end
-	return gui:FindFirstChild("XStarXHub_UIScale", true) ~= nil
+	return n:find("windui") ~= nil
+		or n:find("xstarxhub") ~= nil
+		or gui:FindFirstChild("XStarXHub_UIScale", true) ~= nil
 end
 
 local function computeDeviceUiScale(vp)
@@ -190,10 +188,10 @@ end
 local function applyAutoUiScale(force)
 	if unloaded then return end
 	local vp = getViewportSize()
-	if not force and vp == C.LastVp then return end
-	C.LastVp = vp
-
 	local targetScale = S.AutoUiScale and computeDeviceUiScale(vp) or math.clamp(parseNum(S.UiScaleMult, 1, 0.1), 0.25, 5.0)
+	if not force and vp == C.LastVp and C.LastScale == targetScale then return end
+	C.LastVp = vp
+	C.LastScale = targetScale
 
 	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
 		if root then
@@ -447,8 +445,21 @@ local function expandPart(part, scale, baseSize)
 	end)
 end
 
+local function resetHitbox()
+	for part in pairs(C.OrigParts) do
+		restorePart(part)
+	end
+	table.clear(C.OrigParts)
+end
+
 local function updHitbox()
 	if unloaded then return end
+	if not S.Hitbox or S.HitScale <= 1 then
+		if next(C.OrigParts) ~= nil then
+			resetHitbox()
+		end
+		return
+	end
 	local useHead = (S.HitTarget == "Both" or S.HitTarget == "Head")
 	local useBody = (S.HitTarget == "Both" or S.HitTarget == "HumanoidRootPart")
 	for _, o in ipairs(Players:GetPlayers()) do
@@ -468,13 +479,11 @@ local function updHitbox()
 			end
 		end
 	end
-end
-
-local function resetHitbox()
 	for part in pairs(C.OrigParts) do
-		restorePart(part)
+		if not part or not part.Parent then
+			C.OrigParts[part] = nil
+		end
 	end
-	table.clear(C.OrigParts)
 end
 
 -- ================= ESP =================
@@ -499,12 +508,17 @@ end
 
 local function hideEsp(o)
 	if not o or not o.Ok then return end
-	for _, k in ipairs(ESP_KEYS) do if o[k] then pcall(function() o[k].Visible = false end) end end
+	for _, k in ipairs(ESP_KEYS) do
+		if o[k] then pcall(function() o[k].Visible = false end) end
+	end
 end
 
 local function delEsp(o)
 	if not o or not o.Ok then return end
-	for _, k in ipairs(ESP_KEYS) do destroyDraw(o[k]); o[k] = nil end
+	for _, k in ipairs(ESP_KEYS) do
+		destroyDraw(o[k])
+		o[k] = nil
+	end
 	o.Ok = false
 end
 
@@ -520,8 +534,12 @@ local function clearAllEsp()
 end
 
 local function updEsp()
-	if unloaded or not drawOk() then S.Esp = false; return end
-	local cam = workspace.CurrentCamera; if not cam then return end
+	if unloaded or not drawOk() then
+		S.Esp = false
+		return
+	end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
 	local myHRP = hrp()
 	local fov = cam.FieldOfView > 0 and cam.FieldOfView or 70
 	local tanHalf = math.tan(math.rad(fov * 0.5))
@@ -533,7 +551,9 @@ local function updEsp()
 			local h = o.Character:FindFirstChildOfClass("Humanoid")
 			if r and h and h.Health > 0 then
 				seen[o] = true
-				if not C.Esp[o] or not C.Esp[o].Ok then C.Esp[o] = mkEspObj() end
+				if not C.Esp[o] or not C.Esp[o].Ok then
+					C.Esp[o] = mkEspObj()
+				end
 				local obj = C.Esp[o]
 				local pos, onScreen = cam:WorldToViewportPoint(r.Position)
 				local dist = myHRP and (myHRP.Position - r.Position).Magnitude or 0
@@ -573,12 +593,18 @@ local function updEsp()
 	end
 
 	for p, obj in pairs(C.Esp) do
-		if not seen[p] then delEsp(obj); C.Esp[p] = nil end
+		if not seen[p] then
+			delEsp(obj)
+			C.Esp[p] = nil
+		end
 	end
 end
-local function refEsp() if not unloaded and S.Esp then updEsp() end end
 
--- ================= MOVEMENT TECH (JUMP HEIGHT, NOCLIP, FLY, FLOAT, ANTI-AFK) =================
+local function refEsp()
+	if not unloaded and S.Esp then updEsp() end
+end
+
+-- ================= MOVEMENT TECH =================
 local function doFling()
 	if unloaded then return end
 	local r = hrp()
@@ -596,12 +622,8 @@ local function stepJumpPower()
 	end
 	local jp = parseNum(S.JumpPower, 50, 0)
 	pcall(function()
-		if not h.UseJumpPower then
-			h.UseJumpPower = true
-		end
-		if h.JumpPower ~= jp then
-			h.JumpPower = jp
-		end
+		if not h.UseJumpPower then h.UseJumpPower = true end
+		if h.JumpPower ~= jp then h.JumpPower = jp end
 	end)
 end
 
@@ -609,12 +631,8 @@ local function restoreJumpPower()
 	local h = C.LastJumpHum or hum()
 	if h and h.Parent then
 		pcall(function()
-			if C.OrigJumpPower ~= nil then
-				h.JumpPower = C.OrigJumpPower
-			end
-			if C.OrigUseJumpPower ~= nil then
-				h.UseJumpPower = C.OrigUseJumpPower
-			end
+			if C.OrigJumpPower ~= nil then h.JumpPower = C.OrigJumpPower end
+			if C.OrigUseJumpPower ~= nil then h.UseJumpPower = C.OrigUseJumpPower end
 		end)
 	end
 	C.LastJumpHum = nil
@@ -633,15 +651,13 @@ end
 
 local function stepNoClip()
 	if unloaded or not S.NoClip then
-		restoreNoClip()
+		if next(C.NoClipOrig) ~= nil then restoreNoClip() end
 		return
 	end
 	local c = char()
 	if not c then return end
-	local seen = {}
 	for _, p in ipairs(c:GetDescendants()) do
 		if p:IsA("BasePart") then
-			seen[p] = true
 			if C.NoClipOrig[p] == nil then
 				C.NoClipOrig[p] = p.CanCollide
 			end
@@ -651,9 +667,8 @@ local function stepNoClip()
 		end
 	end
 	for p in pairs(C.NoClipOrig) do
-		if not seen[p] then
-			restoreNoClip()
-			break
+		if not p or not p.Parent then
+			C.NoClipOrig[p] = nil
 		end
 	end
 end
@@ -666,7 +681,7 @@ end
 
 local function stepFly()
 	if unloaded or not S.Fly then
-		cleanFly()
+		if C.FlyBV or C.FlyBG then cleanFly() end
 		return
 	end
 	local r = hrp()
@@ -697,8 +712,10 @@ local function stepFly()
 	if move.Magnitude > 0 then
 		local fwd = cam.CFrame.LookVector
 		local right = cam.CFrame.RightVector
-		local forwardAmt = move:Dot(Vector3.new(fwd.X, 0, fwd.Z).Magnitude > 0.01 and Vector3.new(fwd.X, 0, fwd.Z).Unit or fwd)
-		local rightAmt = move:Dot(Vector3.new(right.X, 0, right.Z).Magnitude > 0.01 and Vector3.new(right.X, 0, right.Z).Unit or right)
+		local flatFwd = Vector3.new(fwd.X, 0, fwd.Z)
+		local flatRight = Vector3.new(right.X, 0, right.Z)
+		local forwardAmt = move:Dot(flatFwd.Magnitude > 0.01 and flatFwd.Unit or fwd)
+		local rightAmt = move:Dot(flatRight.Magnitude > 0.01 and flatRight.Unit or right)
 		vel = (cam.CFrame.LookVector * forwardAmt + cam.CFrame.RightVector * rightAmt) * S.FlySpd
 	end
 	local vert = (S.FlyU and S.FlySpd or 0) + (S.FlyD and -S.FlySpd or 0)
@@ -724,9 +741,25 @@ track(Player.CharacterAdded:Connect(function(newChar)
 	C.LastJumpHum = nil
 	C.OrigJumpPower = nil
 	C.OrigUseJumpPower = nil
+	table.clear(C.NoClipOrig)
 	local h = newChar:WaitForChild("Humanoid", 5)
 	if h and not unloaded then
 		stepJumpPower()
+	end
+end))
+
+track(Players.PlayerRemoving:Connect(function(plr)
+	if C.Locked == plr then C.Locked = nil end
+	if C.Esp[plr] then
+		delEsp(C.Esp[plr])
+		C.Esp[plr] = nil
+	end
+	if plr.Character then
+		for _, desc in ipairs(plr.Character:GetDescendants()) do
+			if C.OrigParts[desc] then
+				C.OrigParts[desc] = nil
+			end
+		end
 	end
 end))
 
@@ -742,8 +775,10 @@ local function sanitizeCfgName(name)
 end
 
 local function hasFs()
-	return type(isfolder) == "function" and type(makefolder) == "function"
-		and type(isfile) == "function" and type(readfile) == "function"
+	return type(isfolder) == "function"
+		and type(makefolder) == "function"
+		and type(isfile) == "function"
+		and type(readfile) == "function"
 		and type(writefile) == "function"
 end
 
@@ -761,14 +796,16 @@ local function cfgPath(name)
 end
 
 local function serializeState()
+	local col = S.FovCol or Color3.new(1, 1, 1)
 	return {
 		Aim = S.Aim, Hold = S.Hold, Key = S.Key.Name, Part = S.Part,
 		SmartPart = S.SmartPart, RandPart = S.RandPart, Mode = S.Mode, MaxD = S.MaxD,
 		Pred = S.Pred, PredA = S.PredA, OffsetY = S.OffsetY, Team = S.Team, Wall = S.Wall,
 		Sticky = S.Sticky, AutoUnlock = S.AutoUnlock, LockMs = S.LockMs, Deadzone = S.Deadzone,
 		ClampY = S.ClampY, DynFov = S.DynFov, Jitter = S.Jitter, ShowFov = S.ShowFov,
-		FovFill = S.FovFill, FovR = S.FovR, Smooth = S.Smooth, ShowLine = S.ShowLine,
-		ShowBox = S.ShowBox, ShowInfo = S.ShowInfo, Trig = S.Trig, TrigMs = S.TrigMs,
+		FovFill = S.FovFill, FovR = S.FovR, Smooth = S.Smooth,
+		FovColR = col.R, FovColG = col.G, FovColB = col.B,
+		ShowLine = S.ShowLine, ShowBox = S.ShowBox, ShowInfo = S.ShowInfo, Trig = S.Trig, TrigMs = S.TrigMs,
 		Hitbox = S.Hitbox, HitScale = S.HitScale, HitTarget = S.HitTarget,
 		Esp = S.Esp, EspBox = S.EspBox, EspFill = S.EspFill, EspOut = S.EspOut,
 		EspTrace = S.EspTrace, EspName = S.EspName, EspHp = S.EspHp, EspDist = S.EspDist,
@@ -797,7 +834,7 @@ local function listConfigs()
 		ensureCfgDir()
 		pcall(function()
 			for _, f in ipairs(listfiles(CFG_DIR)) do
-				local base = tostring(f):match("[/\\]([^/\\]+)$") or tostring(f)
+				local base = tostring(f):match("([^/\\]+)$") or tostring(f)
 				local name = base:match("^(.+)%.json$")
 				if name and name ~= "_meta" then
 					add(name)
@@ -825,7 +862,8 @@ local function saveMeta()
 	if hasFs() then
 		ensureCfgDir()
 		pcall(function()
-			writefile(META_FILE, HttpService:JSONEncode(payload))
+			local ok, raw = pcall(function() return HttpService:JSONEncode(payload) end)
+			if ok and raw then writefile(META_FILE, raw) end
 		end)
 	end
 end
@@ -833,6 +871,7 @@ end
 local function loadMeta()
 	if hasFs() then
 		ensureCfgDir()
+		local loadedFromFile = false
 		pcall(function()
 			if isfile(META_FILE) then
 				local dec = HttpService:JSONDecode(readfile(META_FILE))
@@ -840,10 +879,11 @@ local function loadMeta()
 					S.AutoLoad = dec.AutoLoad == true
 					S.AutoLoadName = sanitizeCfgName(dec.AutoLoadName or "default")
 					C.MemMeta = { AutoLoad = S.AutoLoad, AutoLoadName = S.AutoLoadName }
-					return
+					loadedFromFile = true
 				end
 			end
 		end)
+		if loadedFromFile then return end
 	end
 	S.AutoLoad = C.MemMeta.AutoLoad == true
 	S.AutoLoadName = sanitizeCfgName(C.MemMeta.AutoLoadName or "default")
@@ -851,7 +891,12 @@ end
 
 local function saveConfig(name)
 	local clean = sanitizeCfgName(name)
-	local encoded = HttpService:JSONEncode(serializeState())
+	local okEnc, encoded = pcall(function()
+		return HttpService:JSONEncode(serializeState())
+	end)
+	if not okEnc or type(encoded) ~= "string" then
+		return false, clean
+	end
 	C.MemConfigs[clean] = encoded
 	if hasFs() then
 		ensureCfgDir()
@@ -916,6 +961,9 @@ local function applyConfigData(tbl)
 	if type(tbl.FovFill) == "boolean" then S.FovFill = tbl.FovFill end
 	S.FovR = parseNum(tbl.FovR, S.FovR, 0.1)
 	S.Smooth = parseNum(tbl.Smooth, S.Smooth, 0.1)
+	if type(tbl.FovColR) == "number" and type(tbl.FovColG) == "number" and type(tbl.FovColB) == "number" then
+		S.FovCol = Color3.new(math.clamp(tbl.FovColR, 0, 1), math.clamp(tbl.FovColG, 0, 1), math.clamp(tbl.FovColB, 0, 1))
+	end
 	if type(tbl.ShowLine) == "boolean" then S.ShowLine = tbl.ShowLine end
 	if type(tbl.ShowBox) == "boolean" then S.ShowBox = tbl.ShowBox end
 	if type(tbl.ShowInfo) == "boolean" then S.ShowInfo = tbl.ShowInfo end
@@ -945,10 +993,11 @@ local function applyConfigData(tbl)
 
 	if type(tbl.Tech) == "boolean" then S.Tech = tbl.Tech end
 	if type(tbl.TechKey) == "string" and Enum.KeyCode[tbl.TechKey] then S.TechKey = Enum.KeyCode[tbl.TechKey] end
-	local fx = parseNum(tbl.FlingX, S.FlingVec.X)
-	local fy = parseNum(tbl.FlingY, S.FlingVec.Y)
-	local fz = parseNum(tbl.FlingZ, S.FlingVec.Z)
-	S.FlingVec = Vector3.new(fx, fy, fz)
+	S.FlingVec = Vector3.new(
+		parseNum(tbl.FlingX, S.FlingVec.X),
+		parseNum(tbl.FlingY, S.FlingVec.Y),
+		parseNum(tbl.FlingZ, S.FlingVec.Z)
+	)
 
 	if type(tbl.Cf) == "boolean" then S.Cf = tbl.Cf end
 	S.CfSpd = parseNum(tbl.CfSpd, S.CfSpd, 0)
@@ -996,6 +1045,7 @@ local function deleteConfig(name)
 	end
 	local remaining = listConfigs()
 	S.SelectedConfig = remaining[1] or "default"
+	S.ConfigNameInput = S.SelectedConfig
 	return true, clean
 end
 
@@ -1116,10 +1166,10 @@ track(RunService.RenderStepped:Connect(function(dt)
 		applyAutoUiScale(false)
 		stepJumpPower()
 		if S.Aim then stepAim(dt) else hideAimVis() end
-		if S.Hitbox and S.HitScale > 1 then updHitbox() elseif not S.Hitbox then resetHitbox() end
+		updHitbox()
 		if S.Esp then updEsp() end
-		if S.NoClip then stepNoClip() else restoreNoClip() end
-		if S.Fly then stepFly() elseif C.FlyBV or C.FlyBG then cleanFly() end
+		stepNoClip()
+		stepFly()
 		if S.Cf then
 			local h, r = hum(), hrp()
 			if h and r and h.MoveDirection.Magnitude > 0 then
@@ -1132,6 +1182,7 @@ track(RunService.RenderStepped:Connect(function(dt)
 				if not C.FltBV or C.FltBV.Parent ~= r then
 					if C.FltBV then pcall(function() C.FltBV:Destroy() end) end
 					C.FltBV = Instance.new("BodyVelocity")
+					C.FltBV.Name = "XStarXHub_FloatBV"
 					C.FltBV.MaxForce = Vector3.new(0, 1e5, 0)
 					C.FltBV.Velocity = Vector3.zero
 					C.FltBV.Parent = r
@@ -1144,6 +1195,12 @@ track(RunService.RenderStepped:Connect(function(dt)
 		end
 	end)
 end))
+
+-- ================= LOAD META BEFORE BUILDING CONFIG UI =================
+loadMeta()
+local initialConfigs = listConfigs()
+S.SelectedConfig = table.find(initialConfigs, S.AutoLoadName) and S.AutoLoadName or (initialConfigs[1] or "default")
+S.ConfigNameInput = S.SelectedConfig
 
 -- ================= UI CONTROLS (WINDUI) =================
 local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
@@ -1222,23 +1279,25 @@ UI.aim_line_vis = CombatTab:Toggle({ Title = "Show Target Line", Value = S.ShowL
 	S.ShowLine = v; if not v and C.Line then C.Line.Visible = false end
 end })
 
--- Hitbox controls (Head & Body)
+-- Hitbox controls
 CombatTab:Section({ Title = "Hitbox Expander" })
 UI.hitbox_parts = CombatTab:Dropdown({ Title = "Hitbox Parts", Values = { "Both", "Head", "HumanoidRootPart" }, Value = S.HitTarget, Callback = function(o)
 	if unloaded or syncingUi then return end
 	S.HitTarget = type(o) == "table" and (o[1] or "Both") or tostring(o or "Both")
-	if S.Hitbox then updHitbox() end
+	updHitbox()
 end })
 UI.hitbox_input = CombatTab:Input({
 	Title = "Hitbox Size (x, decimal / unlimited)", Value = tostring(S.HitScale), Placeholder = "e.g. 1 or 4.5 or 25",
 	Callback = function(v)
 		if unloaded or syncingUi then return end
-		S.HitScale = parseNum(v, S.HitScale, 0.1); if S.Hitbox then updHitbox() end
+		S.HitScale = parseNum(v, S.HitScale, 0.1)
+		updHitbox()
 	end,
 })
 UI.hitbox_toggle = CombatTab:Toggle({ Title = "Enable Hitbox", Value = S.Hitbox, Callback = function(v)
 	if unloaded or syncingUi then return end
-	S.Hitbox = v; if not v then resetHitbox() end
+	S.Hitbox = v
+	updHitbox()
 end })
 
 -- ESP controls
@@ -1262,7 +1321,7 @@ UI.esp_max_distance = VisualsTab:Input({
 	end,
 })
 
--- Movement Tech controls (Persistent Jump Height, NoClip, Fly, Anti-AFK, CFrame Speed, Float, Ultimate Tech)
+-- Movement Tech controls
 MovementTab:Section({ Title = "Jump / NoClip / Fly / Anti-AFK" })
 UI.jump_height_input = MovementTab:Input({
 	Title = "Jump Height (decimal / unlimited)", Value = tostring(S.JumpPower), Placeholder = "e.g. 50 or 100 or 150.5",
@@ -1352,38 +1411,14 @@ UI.ultimate_keybind = MovementTab:Keybind({
 ScriptsTab:Section({ Title = "External Scripts" })
 
 local EXTERNAL_SCRIPTS = {
-	{
-		Title = "Auto Click",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click",
-	},
-	{
-		Title = "Avatar Copier",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts",
-	},
-	{
-		Title = "Avatar Studio",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Studio%20Script",
-	},
-	{
-		Title = "Emote and Bundles",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script",
-	},
-	{
-		Title = "Emote and Bundles 2",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202",
-	},
-	{
-		Title = "Free Cam",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Free%20Cam%20Scripts",
-	},
-	{
-		Title = "Save Position",
-		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Save%20Position%20Scripts",
-	},
-	{
-		Title = "Infinite Yield",
-		Url = "https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source",
-	},
+	{ Title = "Auto Click", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click" },
+	{ Title = "Avatar Copier", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts" },
+	{ Title = "Avatar Studio", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Studio%20Script" },
+	{ Title = "Emote and Bundles", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script" },
+	{ Title = "Emote and Bundles 2", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202" },
+	{ Title = "Free Cam", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Free%20Cam%20Scripts" },
+	{ Title = "Save Position", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Save%20Position%20Scripts" },
+	{ Title = "Infinite Yield", Url = "https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source" },
 }
 
 for _, item in ipairs(EXTERNAL_SCRIPTS) do
@@ -1443,9 +1478,6 @@ UI.config_name_input = ConfigTab:Input({
 	end,
 })
 
-local initialConfigs = listConfigs()
-S.SelectedConfig = table.find(initialConfigs, S.AutoLoadName) and S.AutoLoadName or (initialConfigs[1] or "default")
-
 UI.config_dropdown = ConfigTab:Dropdown({
 	Title = "Select Config", Values = initialConfigs, Value = S.SelectedConfig,
 	Callback = function(o)
@@ -1453,6 +1485,7 @@ UI.config_dropdown = ConfigTab:Dropdown({
 		local chosen = sanitizeCfgName(type(o) == "table" and (o[1] or S.SelectedConfig) or (o or S.SelectedConfig))
 		S.SelectedConfig = chosen
 		S.ConfigNameInput = chosen
+		setElemValue(UI.config_name_input, chosen)
 	end,
 })
 
@@ -1477,13 +1510,18 @@ ConfigTab:Button({
 	Callback = function()
 		if unloaded then return end
 		local targetName = sanitizeCfgName(S.ConfigNameInput ~= "" and S.ConfigNameInput or S.SelectedConfig)
-		local _, clean = saveConfig(targetName)
-		refreshConfigDropdown(clean)
-		if S.AutoLoad then
-			S.AutoLoadName = clean
-			saveMeta()
+		local ok, clean = saveConfig(targetName)
+		if ok then
+			if S.AutoLoad then
+				S.AutoLoadName = clean
+				saveMeta()
+			end
+			refreshConfigDropdown(clean)
+			setElemValue(UI.config_name_input, clean)
+			notifyMsg("Config Saved", "Saved config: " .. clean, 2.5)
+		else
+			notifyMsg("Config Error", "Failed to save config.", 3)
 		end
-		notifyMsg("Config Saved", "Saved config: " .. clean, 2.5)
 	end,
 })
 
@@ -1509,6 +1547,7 @@ ConfigTab:Button({
 		local targetName = sanitizeCfgName(S.SelectedConfig ~= "" and S.SelectedConfig or S.ConfigNameInput)
 		deleteConfig(targetName)
 		refreshConfigDropdown(S.SelectedConfig)
+		setElemValue(UI.config_name_input, S.ConfigNameInput)
 		notifyMsg("Config Deleted", "Deleted config: " .. targetName, 2.5)
 	end,
 })
@@ -1519,13 +1558,17 @@ UI.auto_load_toggle = ConfigTab:Toggle({
 	Callback = function(v)
 		if unloaded or syncingUi then return end
 		S.AutoLoad = v
-		S.AutoLoadName = sanitizeCfgName(S.SelectedConfig ~= "" and S.SelectedConfig or S.ConfigNameInput)
+		local targetName = sanitizeCfgName(S.ConfigNameInput ~= "" and S.ConfigNameInput or S.SelectedConfig)
+		S.AutoLoadName = targetName
 		saveMeta()
 		if v then
-			saveConfig(S.AutoLoadName)
-			refreshConfigDropdown(S.AutoLoadName)
+			local ok, clean = saveConfig(targetName)
+			if ok then
+				refreshConfigDropdown(clean)
+				setElemValue(UI.config_name_input, clean)
+			end
 		end
-		notifyMsg("Auto Load", (v and "Enabled for '" or "Disabled (target '") .. S.AutoLoadName .. "')", 2.5)
+		notifyMsg("Auto Load", (v and "Saved & enabled auto load for '" or "Disabled (target '") .. S.AutoLoadName .. "')", 2.5)
 	end,
 })
 
@@ -1594,7 +1637,6 @@ syncUiToState = function()
 end
 
 -- Boot auto-load if enabled
-loadMeta()
 refreshConfigDropdown(S.AutoLoad and S.AutoLoadName or S.SelectedConfig)
 if S.AutoLoad then
 	local ok, clean = loadConfig(S.AutoLoadName)
@@ -1607,4 +1649,4 @@ end
 stepJumpPower()
 applyAutoUiScale(true)
 
-print("XStarXHub (WindUI + Scripts Tab) loaded")
+print("XStarXHub (WindUI + Stabilized) loaded")
