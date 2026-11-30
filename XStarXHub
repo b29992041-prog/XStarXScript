@@ -1,0 +1,1610 @@
+-- XStarXHub | WindUI Script (Combat, Visuals, Movement Tech, Scripts Tab, Multi-Config + Auto Load, Auto Scale UI, Unload Hub)
+
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local Player = Players.LocalPlayer
+local unloaded = false
+local conns = {}
+
+local function track(conn)
+	if conn then table.insert(conns, conn) end
+	return conn
+end
+
+-- Create the main WindUI hub window
+local Window = WindUI:CreateWindow({
+	Title = "XStarXHub",
+	Icon = "sparkles",
+	Author = "XStarXHub",
+	Folder = "XStarXHub_WindUI",
+	Size = UDim2.fromOffset(600, 440),
+	Theme = "Dark",
+	ToggleKey = Enum.KeyCode.RightShift,
+})
+
+-- Feature and configuration state table (S = Settings)
+local S = {
+	-- Aimbot settings
+	Aim = false, Hold = false, Holding = false, Key = Enum.KeyCode.Q, Part = "Head",
+	SmartPart = true, RandPart = false, Mode = "Screen FOV", MaxD = 500,
+	Pred = false, PredA = 0.12, OffsetY = 0, Team = true, Wall = true, Sticky = true,
+	AutoUnlock = true, LockMs = 120, Deadzone = 8, ClampY = true, DynFov = false, Jitter = 0,
+	ShowFov = true, FovFill = false, FovCol = Color3.fromRGB(255, 255, 255), FovR = 140, Smooth = 5,
+	ShowLine = true, ShowBox = true, ShowInfo = true, Trig = false, TrigMs = 80,
+	-- Combat settings (Hitbox Head/Body)
+	Hitbox = false, HitScale = 1, HitTarget = "Both", -- "Both" (Head + Body), "Head", "HumanoidRootPart"
+	-- Visuals settings (ESP)
+	Esp = false, EspBox = true, EspFill = false, EspOut = true, EspTrace = false,
+	EspName = true, EspHp = true, EspDist = true, EspMax = 1000,
+	-- Movement tech settings (Persistent Jump Height, CFrame Walkspeed, Float, NoClip, Fly, Anti-AFK)
+	JumpPower = 50,
+	InfJ = false,
+	NoClip = false,
+	Fly = false, FlySpd = 60, FlyU = false, FlyD = false,
+	AntiAfk = true,
+	Tech = false, TechKey = Enum.KeyCode.F, FlingVec = Vector3.new(500, 100, 0),
+	Cf = false, CfSpd = 50,
+	Float = false, FltSpd = 50, FltU = false, FltD = false,
+	-- Auto scale UI settings
+	AutoUiScale = true,
+	UiScaleMult = 1.0,
+	-- Config manager state
+	AutoLoad = false,
+	AutoLoadName = "default",
+	SelectedConfig = "default",
+	ConfigNameInput = "default",
+}
+
+-- Runtime cache table (C = Cache)
+local C = {
+	OrigParts = {}, Esp = {}, DrawOk = nil, FltBV = nil, FlyBV = nil, FlyBG = nil,
+	NoClipOrig = {},
+	OrigJumpPower = nil, OrigUseJumpPower = nil, LastJumpHum = nil,
+	Locked = nil, LastLost = 0, LastTrig = 0, LastRand = 0, RandPart = "Head",
+	Circle = nil, Line = nil, Box = nil, Label = nil,
+	MemConfigs = {}, MemMeta = { AutoLoad = false, AutoLoadName = "default" },
+	LastVp = Vector2.zero,
+}
+
+-- Raycast filter for Wall Check (excludes local player and target character)
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+-- Helper getters for Character, Humanoid, and HumanoidRootPart
+local char = function() return Player and Player.Character end
+local hum = function() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local hrp = function() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
+
+-- Parse decimal/infinite numeric input safely (supports "." and ",")
+local function parseNum(v, default, minVal, maxVal)
+	if type(v) == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then return default end
+		if minVal ~= nil and v < minVal then v = minVal end
+		if maxVal ~= nil and v > maxVal then v = maxVal end
+		return v
+	end
+	if type(v) ~= "string" then return default end
+	local clean = v:gsub("^%s+", ""):gsub("%s+$", ""):gsub(",", ".")
+	local n = tonumber(clean)
+	if not n or n ~= n or n == math.huge or n == -math.huge then
+		return default
+	end
+	if minVal ~= nil and n < minVal then n = minVal end
+	if maxVal ~= nil and n > maxVal then n = maxVal end
+	return n
+end
+
+-- Parse "x, y, z" into a Vector3 with decimal support and no hard cap
+local function parseVec3(v, default)
+	if typeof(v) == "Vector3" then return v end
+	if type(v) ~= "string" then return default end
+	local normalized = v:gsub(";", ",")
+	local nums = {}
+	for part in normalized:gmatch("[^,%s]+") do
+		local n = tonumber((part:gsub(",", ".")))
+		if not n or n ~= n or n == math.huge or n == -math.huge then
+			return default
+		end
+		table.insert(nums, n)
+	end
+	if #nums == 3 then
+		return Vector3.new(nums[1], nums[2], nums[3])
+	end
+	return default
+end
+
+-- Check whether Drawing API is available in the current executor
+local function drawOk()
+	if C.DrawOk == nil then
+		C.DrawOk = pcall(function()
+			if not Drawing or not Drawing.new then error() end
+			local t = Drawing.new("Square"); t:Remove()
+			return true
+		end)
+	end
+	return C.DrawOk
+end
+
+-- Create a Drawing object and apply initial properties
+local function mkDraw(cls, props)
+	if unloaded or not drawOk() then return nil end
+	local ok, d = pcall(function()
+		local o = Drawing.new(cls)
+		for k, v in pairs(props or {}) do o[k] = v end
+		return o
+	end)
+	return ok and d or nil
+end
+
+local function destroyDraw(d)
+	if d then
+		pcall(function() d.Visible = false end)
+		pcall(function() if type(d.Remove) == "function" then d:Remove() end end)
+	end
+end
+
+-- ================= AUTO SCALE UI BY DEVICE SCREEN =================
+local function getViewportSize()
+	local cam = workspace.CurrentCamera
+	if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
+		return cam.ViewportSize
+	end
+	local pg = Player and Player:FindFirstChild("PlayerGui")
+	local gui = pg and pg:FindFirstChildOfClass("ScreenGui")
+	if gui and gui.AbsoluteSize.X > 0 and gui.AbsoluteSize.Y > 0 then
+		return gui.AbsoluteSize
+	end
+	return Vector2.new(1280, 720)
+end
+
+local function isHubScreenGui(gui)
+	if not gui or not gui:IsA("ScreenGui") then return false end
+	local n = gui.Name:lower()
+	if n:find("windui") or n:find("xstarxhub") then
+		return true
+	end
+	return gui:FindFirstChild("XStarXHub_UIScale", true) ~= nil
+end
+
+local function computeDeviceUiScale(vp)
+	local minDim = math.min(vp.X, vp.Y)
+	local baseScale
+	if vp.X < 680 or minDim < 420 then
+		baseScale = math.clamp(math.min(vp.X / 860, vp.Y / 540), 0.55, 0.95)
+	elseif vp.X < 1100 then
+		baseScale = math.clamp(vp.X / 1150, 0.8, 1.0)
+	else
+		baseScale = math.clamp(math.min(vp.X / 1366, vp.Y / 768), 0.9, 1.35)
+	end
+	local mult = parseNum(S.UiScaleMult, 1, 0.1)
+	return math.clamp(baseScale * mult, 0.25, 5.0)
+end
+
+local function applyAutoUiScale(force)
+	if unloaded then return end
+	local vp = getViewportSize()
+	if not force and vp == C.LastVp then return end
+	C.LastVp = vp
+
+	local targetScale = S.AutoUiScale and computeDeviceUiScale(vp) or math.clamp(parseNum(S.UiScaleMult, 1, 0.1), 0.25, 5.0)
+
+	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
+		if root then
+			pcall(function()
+				for _, gui in ipairs(root:GetChildren()) do
+					if isHubScreenGui(gui) then
+						local us = gui:FindFirstChild("XStarXHub_UIScale")
+						if not us then
+							us = Instance.new("UIScale")
+							us.Name = "XStarXHub_UIScale"
+							us.Parent = gui
+						end
+						us.Scale = targetScale
+					end
+				end
+			end)
+		end
+	end
+end
+
+local function clearUiScales()
+	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
+		if root then
+			pcall(function()
+				for _, obj in ipairs(root:GetDescendants()) do
+					if obj:IsA("UIScale") and obj.Name == "XStarXHub_UIScale" then
+						obj:Destroy()
+					end
+				end
+			end)
+		end
+	end
+end
+
+-- ================= AIMBOT =================
+local function hideAimVis()
+	pcall(function()
+		for _, d in ipairs({ C.Circle, C.Line, C.Box, C.Label }) do
+			if d then d.Visible = false end
+		end
+	end)
+end
+
+local function destroyAimVis()
+	for _, k in ipairs({ "Circle", "Line", "Box", "Label" }) do
+		destroyDraw(C[k])
+		C[k] = nil
+	end
+end
+
+local function effFov(cam)
+	if not S.DynFov or not cam then return S.FovR end
+	local f = math.clamp(cam.FieldOfView > 0 and cam.FieldOfView or 70, 20, 120)
+	return math.clamp(S.FovR * math.clamp(70 / f, 0.5, 2.0), 1, 5000)
+end
+
+local function updAimVis(sp, pl, h, rad)
+	if unloaded or not drawOk() then return end
+	pcall(function()
+		local cam = workspace.CurrentCamera
+		C.Circle = C.Circle or mkDraw("Circle", { Thickness = 1.5, NumSides = 64, Radius = S.FovR, Filled = S.FovFill, Color = S.FovCol, Transparency = 0.85, Visible = false, ZIndex = 6 })
+		C.Line = C.Line or mkDraw("Line", { Thickness = 1.5, Color = S.FovCol, Transparency = 0.9, Visible = false, ZIndex = 6 })
+		C.Box = C.Box or mkDraw("Square", { Thickness = 1.5, Filled = false, Color = S.FovCol, Transparency = 0.95, Visible = false, ZIndex = 6 })
+		C.Label = C.Label or mkDraw("Text", { Center = true, Outline = true, OutlineColor = Color3.new(), Color = Color3.new(1, 1, 1), Size = 12, Font = 2, Visible = false, ZIndex = 6 })
+
+		local active = not unloaded and S.Aim and cam ~= nil
+		local ctr = cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.zero
+		local r = rad or effFov(cam)
+
+		if C.Circle then
+			C.Circle.Visible = active and S.ShowFov
+			if C.Circle.Visible then
+				C.Circle.Radius, C.Circle.Filled, C.Circle.Color = math.clamp(r, 1, 5000), S.FovFill, S.FovCol
+				C.Circle.Transparency = S.FovFill and 0.2 or 0.85
+				C.Circle.Position = ctr
+			end
+		end
+		local hasT = active and sp ~= nil and pl ~= nil
+		if C.Line then
+			C.Line.Visible = hasT and S.ShowLine
+			if C.Line.Visible then C.Line.Color, C.Line.From, C.Line.To = S.FovCol, ctr, sp end
+		end
+		if C.Box then
+			C.Box.Visible = hasT and S.ShowBox
+			if C.Box.Visible then C.Box.Color, C.Box.Size, C.Box.Position = S.FovCol, Vector2.new(28, 28), Vector2.new(sp.X - 14, sp.Y - 14) end
+		end
+		if C.Label then
+			C.Label.Visible = hasT and S.ShowInfo
+			if C.Label.Visible then
+				C.Label.Text = string.format("%s [%d HP]", pl.DisplayName, h and math.floor(h.Health) or 0)
+				C.Label.Position = Vector2.new(sp.X, sp.Y + 16)
+			end
+		end
+	end)
+end
+
+local function pickPartName()
+	if S.RandPart then
+		local now = os.clock()
+		if (now - C.LastRand) >= 1.2 then
+			C.LastRand = now
+			local ch = { "Head", "UpperTorso", "HumanoidRootPart" }
+			C.RandPart = ch[math.random(1, #ch)]
+		end
+		return C.RandPart
+	end
+	return S.Part
+end
+
+local function resolvePart(c)
+	if not c then return nil end
+	local p = c:FindFirstChild(pickPartName())
+	if p and p:IsA("BasePart") then return p end
+	if S.SmartPart then
+		for _, n in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head" }) do
+			local x = c:FindFirstChild(n)
+			if x and x:IsA("BasePart") then return x end
+		end
+	end
+	return nil
+end
+
+local function visibleRay(cam, pt, tc)
+	if not S.Wall then return true end
+	local list = {}
+	if Player.Character then table.insert(list, Player.Character) end
+	if tc then table.insert(list, tc) end
+	rayParams.FilterDescendantsInstances = list
+	return workspace:Raycast(cam.CFrame.Position, pt.Position - cam.CFrame.Position, rayParams) == nil
+end
+
+local function evalTarget(cam, myHRP, ctr, rad, other)
+	if not other or other == Player then return nil end
+	if S.Team and Player.Team and other.Team and other.Team == Player.Team then return nil end
+	local c = other.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	local pt = resolvePart(c)
+	if not c or not h or h.Health <= 0 or not pt then return nil end
+	local d3 = myHRP and (myHRP.Position - pt.Position).Magnitude or 0
+	if d3 > S.MaxD then return nil end
+	local aimPos = pt.Position + Vector3.new(0, S.OffsetY, 0) + (S.Pred and (pt.AssemblyLinearVelocity * S.PredA) or Vector3.zero)
+	local sp, onS = cam:WorldToViewportPoint(aimPos)
+	if not onS or sp.Z <= 0 then return nil end
+	local sv = Vector2.new(sp.X, sp.Y)
+	local d2 = (sv - ctr).Magnitude
+	if d2 > rad or not visibleRay(cam, pt, c) then return nil end
+	local metric = S.Mode == "3D Distance" and d3 or (S.Mode == "Lowest HP" and h.Health or d2)
+	return { Player = other, Humanoid = h, AimPos = aimPos, ScreenPos = sv, Dist2 = d2, Metric = metric }
+end
+
+local function getTarget(rad)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local myHRP = hrp()
+	local ctr = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+	local now = os.clock() * 1000
+	if S.AutoUnlock and C.Locked then
+		local lc = C.Locked.Character
+		local lh = lc and lc:FindFirstChildOfClass("Humanoid")
+		if not lc or not lh or lh.Health <= 0 then C.Locked = nil end
+	end
+	if S.Sticky and C.Locked then
+		local st = evalTarget(cam, myHRP, ctr, rad, C.Locked)
+		if st then C.LastLost = now; return st end
+		if (now - C.LastLost) < S.LockMs then return nil end
+		C.Locked = nil
+	end
+	local best
+	for _, o in ipairs(Players:GetPlayers()) do
+		local d = evalTarget(cam, myHRP, ctr, rad, o)
+		if d and (not best or d.Metric < best.Metric) then best = d end
+	end
+	C.Locked = best and best.Player or nil
+	if best then C.LastLost = now end
+	return best
+end
+
+local function stepAim(dt)
+	if unloaded or not S.Aim then C.Locked = nil; hideAimVis(); return end
+	local cam = workspace.CurrentCamera
+	local rad = effFov(cam)
+	local td = getTarget(rad)
+	if not td then updAimVis(nil, nil, nil, rad); return end
+	updAimVis(td.ScreenPos, td.Player, td.Humanoid, rad)
+	if S.Trig and td.Dist2 <= math.max(S.Deadzone * 2, 16) and (os.clock() * 1000 - C.LastTrig) >= S.TrigMs then
+		C.LastTrig = os.clock() * 1000
+		pcall(function()
+			VirtualUser:Button1Down(Vector2.zero)
+			task.defer(function() pcall(function() VirtualUser:Button1Up(Vector2.zero) end) end)
+		end)
+	end
+	if (S.Hold and not S.Holding) or td.Dist2 <= S.Deadzone or not cam then return end
+	pcall(function()
+		local aimPos = td.AimPos
+		if S.Jitter > 0 then
+			local j = S.Jitter * 0.015
+			aimPos += Vector3.new((math.random() * 2 - 1) * j, (math.random() * 2 - 1) * j, (math.random() * 2 - 1) * j)
+		end
+		if S.ClampY then
+			local cp = cam.CFrame.Position
+			local hd = math.max(Vector3.new(aimPos.X - cp.X, 0, aimPos.Z - cp.Z).Magnitude, 0.5)
+			local maxDy = hd * math.tan(math.rad(75))
+			aimPos = Vector3.new(aimPos.X, cp.Y + math.clamp(aimPos.Y - cp.Y, -maxDy, maxDy), aimPos.Z)
+		end
+		local cf = CFrame.lookAt(cam.CFrame.Position, aimPos)
+		local sm = tonumber(S.Smooth) or 5
+		if sm <= 1 then
+			cam.CFrame = cf
+		else
+			local alpha = math.clamp(1 - math.exp(-(60 / sm) * dt), 0, 1)
+			cam.CFrame = cam.CFrame:Lerp(cf, alpha)
+		end
+	end)
+end
+
+-- ================= HITBOX (HEAD + BODY) =================
+local function saveOrigPart(part)
+	if not part or not part:IsA("BasePart") or C.OrigParts[part] then return end
+	C.OrigParts[part] = {
+		Size = part.Size,
+		Transparency = part.Transparency,
+		CanCollide = part.CanCollide,
+		Massless = part.Massless,
+	}
+end
+
+local function restorePart(part)
+	local orig = C.OrigParts[part]
+	if not orig then return end
+	if part and part.Parent then
+		pcall(function()
+			part.Size = orig.Size
+			part.Transparency = orig.Transparency
+			part.CanCollide = orig.CanCollide
+			part.Massless = orig.Massless
+		end)
+	end
+	C.OrigParts[part] = nil
+end
+
+local function expandPart(part, scale, baseSize)
+	if unloaded or not part or not part:IsA("BasePart") then return end
+	saveOrigPart(part)
+	local orig = C.OrigParts[part]
+	local ref = baseSize or (orig and orig.Size) or part.Size
+	pcall(function()
+		part.Size = ref * scale
+		part.Transparency = math.max(orig and orig.Transparency or 0, 0.7)
+		part.CanCollide = false
+		part.Massless = true
+	end)
+end
+
+local function updHitbox()
+	if unloaded then return end
+	local useHead = (S.HitTarget == "Both" or S.HitTarget == "Head")
+	local useBody = (S.HitTarget == "Both" or S.HitTarget == "HumanoidRootPart")
+	for _, o in ipairs(Players:GetPlayers()) do
+		if o ~= Player and o.Character then
+			local c = o.Character
+			local head = c:FindFirstChild("Head")
+			local root = c:FindFirstChild("HumanoidRootPart")
+			if useHead and head then
+				expandPart(head, S.HitScale, Vector3.new(2, 1, 1))
+			elseif head and C.OrigParts[head] then
+				restorePart(head)
+			end
+			if useBody and root then
+				expandPart(root, S.HitScale, Vector3.new(2, 2, 1))
+			elseif root and C.OrigParts[root] then
+				restorePart(root)
+			end
+		end
+	end
+end
+
+local function resetHitbox()
+	for part in pairs(C.OrigParts) do
+		restorePart(part)
+	end
+	table.clear(C.OrigParts)
+end
+
+-- ================= ESP =================
+local ESP_KEYS = { "Box", "Outline", "Fill", "Name", "HealthBG", "HealthBar", "HealthText", "DistanceText", "Tracer" }
+
+local function mkEspObj()
+	local w = Color3.new(1, 1, 1)
+	local b = Color3.new(0, 0, 0)
+	return {
+		Box = mkDraw("Square", { Thickness = 1, Filled = false, Color = w, Visible = false, ZIndex = 5 }),
+		Outline = mkDraw("Square", { Thickness = 3, Filled = false, Color = b, Visible = false, ZIndex = 4 }),
+		Fill = mkDraw("Square", { Thickness = 1, Filled = true, Color = w, Transparency = 0.75, Visible = false, ZIndex = 3 }),
+		Name = mkDraw("Text", { Center = true, Outline = true, OutlineColor = b, Color = w, Size = 13, Font = 2, Visible = false, ZIndex = 5 }),
+		HealthBG = mkDraw("Square", { Thickness = 1, Filled = true, Color = b, Visible = false, ZIndex = 4 }),
+		HealthBar = mkDraw("Square", { Thickness = 1, Filled = true, Color = Color3.fromRGB(0, 255, 0), Visible = false, ZIndex = 5 }),
+		HealthText = mkDraw("Text", { Outline = true, OutlineColor = b, Color = w, Size = 11, Font = 2, Visible = false, ZIndex = 5 }),
+		DistanceText = mkDraw("Text", { Center = true, Outline = true, OutlineColor = b, Color = Color3.fromRGB(200, 200, 200), Size = 11, Font = 2, Visible = false, ZIndex = 5 }),
+		Tracer = mkDraw("Line", { Thickness = 1, Color = w, Visible = false, ZIndex = 5 }),
+		Ok = true,
+	}
+end
+
+local function hideEsp(o)
+	if not o or not o.Ok then return end
+	for _, k in ipairs(ESP_KEYS) do if o[k] then pcall(function() o[k].Visible = false end) end end
+end
+
+local function delEsp(o)
+	if not o or not o.Ok then return end
+	for _, k in ipairs(ESP_KEYS) do destroyDraw(o[k]); o[k] = nil end
+	o.Ok = false
+end
+
+local function hideAllEsp()
+	for _, o in pairs(C.Esp) do hideEsp(o) end
+end
+
+local function clearAllEsp()
+	for p, o in pairs(C.Esp) do
+		delEsp(o)
+		C.Esp[p] = nil
+	end
+end
+
+local function updEsp()
+	if unloaded or not drawOk() then S.Esp = false; return end
+	local cam = workspace.CurrentCamera; if not cam then return end
+	local myHRP = hrp()
+	local fov = cam.FieldOfView > 0 and cam.FieldOfView or 70
+	local tanHalf = math.tan(math.rad(fov * 0.5))
+	local seen = {}
+
+	for _, o in ipairs(Players:GetPlayers()) do
+		if o ~= Player and o.Character then
+			local r = o.Character:FindFirstChild("HumanoidRootPart")
+			local h = o.Character:FindFirstChildOfClass("Humanoid")
+			if r and h and h.Health > 0 then
+				seen[o] = true
+				if not C.Esp[o] or not C.Esp[o].Ok then C.Esp[o] = mkEspObj() end
+				local obj = C.Esp[o]
+				local pos, onScreen = cam:WorldToViewportPoint(r.Position)
+				local dist = myHRP and (myHRP.Position - r.Position).Magnitude or 0
+				if not onScreen or pos.Z <= 0 or dist > S.EspMax then
+					hideEsp(obj)
+				else
+					local sf = 1 / (pos.Z * tanHalf * 2)
+					local w = math.clamp(4 * sf * 600, 20, 400)
+					local hh = math.clamp(6 * sf * 600, 30, 600)
+					local x, y = pos.X - w / 2, pos.Y - hh / 2
+					if obj.Box then obj.Box.Size, obj.Box.Position, obj.Box.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox end
+					if obj.Outline then obj.Outline.Size, obj.Outline.Position, obj.Outline.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox and S.EspOut end
+					if obj.Fill then obj.Fill.Size, obj.Fill.Position, obj.Fill.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspFill end
+					if obj.Name then obj.Name.Position, obj.Name.Text, obj.Name.Visible = Vector2.new(pos.X, y - 14), o.DisplayName, S.EspName end
+
+					local pct = math.clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
+					local bx = x - 5
+					if obj.HealthBG then obj.HealthBG.Size, obj.HealthBG.Position, obj.HealthBG.Visible = Vector2.new(2, hh), Vector2.new(bx, y), S.EspHp end
+					if obj.HealthBar then
+						obj.HealthBar.Size = Vector2.new(2, hh * pct)
+						obj.HealthBar.Position = Vector2.new(bx, y + hh * (1 - pct))
+						obj.HealthBar.Color = Color3.fromHSV(pct * 0.33, 1, 1)
+						obj.HealthBar.Visible = S.EspHp
+					end
+					if obj.HealthText then obj.HealthText.Position, obj.HealthText.Text, obj.HealthText.Visible = Vector2.new(bx - 32, y + hh - 14), tostring(math.floor(h.Health)), S.EspHp end
+					if obj.DistanceText then obj.DistanceText.Position, obj.DistanceText.Text, obj.DistanceText.Visible = Vector2.new(pos.X, y + hh + 2), tostring(math.floor(dist)) .. " studs", S.EspDist end
+					if obj.Tracer then
+						obj.Tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+						obj.Tracer.To = Vector2.new(pos.X, y + hh / 2)
+						obj.Tracer.Visible = S.EspTrace
+					end
+				end
+			elseif C.Esp[o] and C.Esp[o].Ok then
+				hideEsp(C.Esp[o])
+			end
+		end
+	end
+
+	for p, obj in pairs(C.Esp) do
+		if not seen[p] then delEsp(obj); C.Esp[p] = nil end
+	end
+end
+local function refEsp() if not unloaded and S.Esp then updEsp() end end
+
+-- ================= MOVEMENT TECH (JUMP HEIGHT, NOCLIP, FLY, FLOAT, ANTI-AFK) =================
+local function doFling()
+	if unloaded then return end
+	local r = hrp()
+	if r then r.AssemblyLinearVelocity = S.FlingVec end
+end
+
+local function stepJumpPower()
+	if unloaded then return end
+	local h = hum()
+	if not h then return end
+	if C.LastJumpHum ~= h then
+		C.LastJumpHum = h
+		C.OrigJumpPower = h.JumpPower
+		C.OrigUseJumpPower = h.UseJumpPower
+	end
+	local jp = parseNum(S.JumpPower, 50, 0)
+	pcall(function()
+		if not h.UseJumpPower then
+			h.UseJumpPower = true
+		end
+		if h.JumpPower ~= jp then
+			h.JumpPower = jp
+		end
+	end)
+end
+
+local function restoreJumpPower()
+	local h = C.LastJumpHum or hum()
+	if h and h.Parent then
+		pcall(function()
+			if C.OrigJumpPower ~= nil then
+				h.JumpPower = C.OrigJumpPower
+			end
+			if C.OrigUseJumpPower ~= nil then
+				h.UseJumpPower = C.OrigUseJumpPower
+			end
+		end)
+	end
+	C.LastJumpHum = nil
+	C.OrigJumpPower = nil
+	C.OrigUseJumpPower = nil
+end
+
+local function restoreNoClip()
+	for part, canCol in pairs(C.NoClipOrig) do
+		if part and part.Parent then
+			pcall(function() part.CanCollide = canCol end)
+		end
+		C.NoClipOrig[part] = nil
+	end
+end
+
+local function stepNoClip()
+	if unloaded or not S.NoClip then
+		restoreNoClip()
+		return
+	end
+	local c = char()
+	if not c then return end
+	local seen = {}
+	for _, p in ipairs(c:GetDescendants()) do
+		if p:IsA("BasePart") then
+			seen[p] = true
+			if C.NoClipOrig[p] == nil then
+				C.NoClipOrig[p] = p.CanCollide
+			end
+			if p.CanCollide then
+				p.CanCollide = false
+			end
+		end
+	end
+	for p in pairs(C.NoClipOrig) do
+		if not seen[p] then
+			restoreNoClip()
+			break
+		end
+	end
+end
+
+local function cleanFly()
+	if C.FlyBV then pcall(function() C.FlyBV:Destroy() end); C.FlyBV = nil end
+	if C.FlyBG then pcall(function() C.FlyBG:Destroy() end); C.FlyBG = nil end
+	S.FlyU, S.FlyD = false, false
+end
+
+local function stepFly()
+	if unloaded or not S.Fly then
+		cleanFly()
+		return
+	end
+	local r = hrp()
+	local h = hum()
+	local cam = workspace.CurrentCamera
+	if not r or not h or not cam then return end
+
+	if not C.FlyBV or C.FlyBV.Parent ~= r then
+		if C.FlyBV then pcall(function() C.FlyBV:Destroy() end) end
+		C.FlyBV = Instance.new("BodyVelocity")
+		C.FlyBV.Name = "XStarXHub_FlyBV"
+		C.FlyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		C.FlyBV.Velocity = Vector3.zero
+		C.FlyBV.Parent = r
+	end
+	if not C.FlyBG or C.FlyBG.Parent ~= r then
+		if C.FlyBG then pcall(function() C.FlyBG:Destroy() end) end
+		C.FlyBG = Instance.new("BodyGyro")
+		C.FlyBG.Name = "XStarXHub_FlyBG"
+		C.FlyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+		C.FlyBG.P = 3000
+		C.FlyBG.CFrame = cam.CFrame
+		C.FlyBG.Parent = r
+	end
+
+	local move = h.MoveDirection
+	local vel = Vector3.zero
+	if move.Magnitude > 0 then
+		local fwd = cam.CFrame.LookVector
+		local right = cam.CFrame.RightVector
+		local forwardAmt = move:Dot(Vector3.new(fwd.X, 0, fwd.Z).Magnitude > 0.01 and Vector3.new(fwd.X, 0, fwd.Z).Unit or fwd)
+		local rightAmt = move:Dot(Vector3.new(right.X, 0, right.Z).Magnitude > 0.01 and Vector3.new(right.X, 0, right.Z).Unit or right)
+		vel = (cam.CFrame.LookVector * forwardAmt + cam.CFrame.RightVector * rightAmt) * S.FlySpd
+	end
+	local vert = (S.FlyU and S.FlySpd or 0) + (S.FlyD and -S.FlySpd or 0)
+	C.FlyBV.Velocity = Vector3.new(vel.X, vel.Y + vert, vel.Z)
+	C.FlyBG.CFrame = cam.CFrame
+end
+
+local function cleanFloat()
+	if C.FltBV then pcall(function() C.FltBV:Destroy() end); C.FltBV = nil end
+	S.FltU, S.FltD = false, false
+end
+
+track(Player.Idled:Connect(function()
+	if unloaded or not S.AntiAfk then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.zero)
+	end)
+end))
+
+track(Player.CharacterAdded:Connect(function(newChar)
+	if unloaded then return end
+	C.LastJumpHum = nil
+	C.OrigJumpPower = nil
+	C.OrigUseJumpPower = nil
+	local h = newChar:WaitForChild("Humanoid", 5)
+	if h and not unloaded then
+		stepJumpPower()
+	end
+end))
+
+-- ================= MULTI-CONFIG & AUTO LOAD =================
+local CFG_DIR = "XStarXHub_Configs"
+local META_FILE = CFG_DIR .. "/_meta.json"
+
+local function sanitizeCfgName(name)
+	local s = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	s = s:gsub("[^%w%-%_]", "_")
+	if s == "" then s = "default" end
+	return s
+end
+
+local function hasFs()
+	return type(isfolder) == "function" and type(makefolder) == "function"
+		and type(isfile) == "function" and type(readfile) == "function"
+		and type(writefile) == "function"
+end
+
+local function ensureCfgDir()
+	if not hasFs() then return end
+	pcall(function()
+		if not isfolder(CFG_DIR) then
+			makefolder(CFG_DIR)
+		end
+	end)
+end
+
+local function cfgPath(name)
+	return CFG_DIR .. "/" .. sanitizeCfgName(name) .. ".json"
+end
+
+local function serializeState()
+	return {
+		Aim = S.Aim, Hold = S.Hold, Key = S.Key.Name, Part = S.Part,
+		SmartPart = S.SmartPart, RandPart = S.RandPart, Mode = S.Mode, MaxD = S.MaxD,
+		Pred = S.Pred, PredA = S.PredA, OffsetY = S.OffsetY, Team = S.Team, Wall = S.Wall,
+		Sticky = S.Sticky, AutoUnlock = S.AutoUnlock, LockMs = S.LockMs, Deadzone = S.Deadzone,
+		ClampY = S.ClampY, DynFov = S.DynFov, Jitter = S.Jitter, ShowFov = S.ShowFov,
+		FovFill = S.FovFill, FovR = S.FovR, Smooth = S.Smooth, ShowLine = S.ShowLine,
+		ShowBox = S.ShowBox, ShowInfo = S.ShowInfo, Trig = S.Trig, TrigMs = S.TrigMs,
+		Hitbox = S.Hitbox, HitScale = S.HitScale, HitTarget = S.HitTarget,
+		Esp = S.Esp, EspBox = S.EspBox, EspFill = S.EspFill, EspOut = S.EspOut,
+		EspTrace = S.EspTrace, EspName = S.EspName, EspHp = S.EspHp, EspDist = S.EspDist,
+		EspMax = S.EspMax,
+		JumpPower = S.JumpPower,
+		InfJ = S.InfJ, NoClip = S.NoClip, Fly = S.Fly, FlySpd = S.FlySpd, AntiAfk = S.AntiAfk,
+		Tech = S.Tech, TechKey = S.TechKey.Name,
+		FlingX = S.FlingVec.X, FlingY = S.FlingVec.Y, FlingZ = S.FlingVec.Z,
+		Cf = S.Cf, CfSpd = S.CfSpd, Float = S.Float, FltSpd = S.FltSpd,
+		AutoUiScale = S.AutoUiScale, UiScaleMult = S.UiScaleMult,
+	}
+end
+
+local function listConfigs()
+	local list = {}
+	local seen = {}
+	local function add(n)
+		local clean = sanitizeCfgName(n)
+		if not seen[clean] then
+			seen[clean] = true
+			table.insert(list, clean)
+		end
+	end
+
+	if hasFs() and type(listfiles) == "function" then
+		ensureCfgDir()
+		pcall(function()
+			for _, f in ipairs(listfiles(CFG_DIR)) do
+				local base = tostring(f):match("[/\\]([^/\\]+)$") or tostring(f)
+				local name = base:match("^(.+)%.json$")
+				if name and name ~= "_meta" then
+					add(name)
+				end
+			end
+		end)
+	end
+
+	for k in pairs(C.MemConfigs) do
+		add(k)
+	end
+	if #list == 0 then
+		add("default")
+	end
+	table.sort(list)
+	return list
+end
+
+local function saveMeta()
+	local payload = {
+		AutoLoad = S.AutoLoad and true or false,
+		AutoLoadName = sanitizeCfgName(S.AutoLoadName),
+	}
+	C.MemMeta = payload
+	if hasFs() then
+		ensureCfgDir()
+		pcall(function()
+			writefile(META_FILE, HttpService:JSONEncode(payload))
+		end)
+	end
+end
+
+local function loadMeta()
+	if hasFs() then
+		ensureCfgDir()
+		pcall(function()
+			if isfile(META_FILE) then
+				local dec = HttpService:JSONDecode(readfile(META_FILE))
+				if type(dec) == "table" then
+					S.AutoLoad = dec.AutoLoad == true
+					S.AutoLoadName = sanitizeCfgName(dec.AutoLoadName or "default")
+					C.MemMeta = { AutoLoad = S.AutoLoad, AutoLoadName = S.AutoLoadName }
+					return
+				end
+			end
+		end)
+	end
+	S.AutoLoad = C.MemMeta.AutoLoad == true
+	S.AutoLoadName = sanitizeCfgName(C.MemMeta.AutoLoadName or "default")
+end
+
+local function saveConfig(name)
+	local clean = sanitizeCfgName(name)
+	local encoded = HttpService:JSONEncode(serializeState())
+	C.MemConfigs[clean] = encoded
+	if hasFs() then
+		ensureCfgDir()
+		pcall(function()
+			writefile(cfgPath(clean), encoded)
+		end)
+	end
+	S.SelectedConfig = clean
+	S.ConfigNameInput = clean
+	return true, clean
+end
+
+local function readConfigTable(name)
+	local clean = sanitizeCfgName(name)
+	local raw
+	if hasFs() then
+		ensureCfgDir()
+		pcall(function()
+			local p = cfgPath(clean)
+			if isfile(p) then
+				raw = readfile(p)
+			end
+		end)
+	end
+	if not raw then
+		raw = C.MemConfigs[clean]
+	end
+	if not raw then return nil, clean end
+	local ok, tbl = pcall(function() return HttpService:JSONDecode(raw) end)
+	if ok and type(tbl) == "table" then
+		return tbl, clean
+	end
+	return nil, clean
+end
+
+local syncUiToState = function() end
+local notifyMsg = function() end
+
+local function applyConfigData(tbl)
+	if unloaded or type(tbl) ~= "table" then return false end
+	if type(tbl.Aim) == "boolean" then S.Aim = tbl.Aim end
+	if type(tbl.Hold) == "boolean" then S.Hold = tbl.Hold end
+	if type(tbl.Key) == "string" and Enum.KeyCode[tbl.Key] then S.Key = Enum.KeyCode[tbl.Key] end
+	if type(tbl.Part) == "string" then S.Part = tbl.Part end
+	if type(tbl.SmartPart) == "boolean" then S.SmartPart = tbl.SmartPart end
+	if type(tbl.RandPart) == "boolean" then S.RandPart = tbl.RandPart end
+	if type(tbl.Mode) == "string" then S.Mode = tbl.Mode end
+	S.MaxD = parseNum(tbl.MaxD, S.MaxD, 0.01)
+	if type(tbl.Pred) == "boolean" then S.Pred = tbl.Pred end
+	S.PredA = parseNum(tbl.PredA, S.PredA, 0)
+	S.OffsetY = parseNum(tbl.OffsetY, S.OffsetY)
+	if type(tbl.Team) == "boolean" then S.Team = tbl.Team end
+	if type(tbl.Wall) == "boolean" then S.Wall = tbl.Wall end
+	if type(tbl.Sticky) == "boolean" then S.Sticky = tbl.Sticky end
+	if type(tbl.AutoUnlock) == "boolean" then S.AutoUnlock = tbl.AutoUnlock end
+	S.LockMs = parseNum(tbl.LockMs, S.LockMs, 0)
+	S.Deadzone = parseNum(tbl.Deadzone, S.Deadzone, 0)
+	if type(tbl.ClampY) == "boolean" then S.ClampY = tbl.ClampY end
+	if type(tbl.DynFov) == "boolean" then S.DynFov = tbl.DynFov end
+	S.Jitter = parseNum(tbl.Jitter, S.Jitter, 0)
+	if type(tbl.ShowFov) == "boolean" then S.ShowFov = tbl.ShowFov end
+	if type(tbl.FovFill) == "boolean" then S.FovFill = tbl.FovFill end
+	S.FovR = parseNum(tbl.FovR, S.FovR, 0.1)
+	S.Smooth = parseNum(tbl.Smooth, S.Smooth, 0.1)
+	if type(tbl.ShowLine) == "boolean" then S.ShowLine = tbl.ShowLine end
+	if type(tbl.ShowBox) == "boolean" then S.ShowBox = tbl.ShowBox end
+	if type(tbl.ShowInfo) == "boolean" then S.ShowInfo = tbl.ShowInfo end
+	if type(tbl.Trig) == "boolean" then S.Trig = tbl.Trig end
+	S.TrigMs = parseNum(tbl.TrigMs, S.TrigMs, 0)
+
+	if type(tbl.Hitbox) == "boolean" then S.Hitbox = tbl.Hitbox end
+	S.HitScale = parseNum(tbl.HitScale, S.HitScale, 0.1)
+	if type(tbl.HitTarget) == "string" then S.HitTarget = tbl.HitTarget end
+
+	if type(tbl.Esp) == "boolean" then S.Esp = tbl.Esp end
+	if type(tbl.EspBox) == "boolean" then S.EspBox = tbl.EspBox end
+	if type(tbl.EspFill) == "boolean" then S.EspFill = tbl.EspFill end
+	if type(tbl.EspOut) == "boolean" then S.EspOut = tbl.EspOut end
+	if type(tbl.EspTrace) == "boolean" then S.EspTrace = tbl.EspTrace end
+	if type(tbl.EspName) == "boolean" then S.EspName = tbl.EspName end
+	if type(tbl.EspHp) == "boolean" then S.EspHp = tbl.EspHp end
+	if type(tbl.EspDist) == "boolean" then S.EspDist = tbl.EspDist end
+	S.EspMax = parseNum(tbl.EspMax, S.EspMax, 0.1)
+
+	S.JumpPower = parseNum(tbl.JumpPower, S.JumpPower, 0)
+	if type(tbl.InfJ) == "boolean" then S.InfJ = tbl.InfJ end
+	if type(tbl.NoClip) == "boolean" then S.NoClip = tbl.NoClip end
+	if type(tbl.Fly) == "boolean" then S.Fly = tbl.Fly end
+	S.FlySpd = parseNum(tbl.FlySpd, S.FlySpd, 0)
+	if type(tbl.AntiAfk) == "boolean" then S.AntiAfk = tbl.AntiAfk end
+
+	if type(tbl.Tech) == "boolean" then S.Tech = tbl.Tech end
+	if type(tbl.TechKey) == "string" and Enum.KeyCode[tbl.TechKey] then S.TechKey = Enum.KeyCode[tbl.TechKey] end
+	local fx = parseNum(tbl.FlingX, S.FlingVec.X)
+	local fy = parseNum(tbl.FlingY, S.FlingVec.Y)
+	local fz = parseNum(tbl.FlingZ, S.FlingVec.Z)
+	S.FlingVec = Vector3.new(fx, fy, fz)
+
+	if type(tbl.Cf) == "boolean" then S.Cf = tbl.Cf end
+	S.CfSpd = parseNum(tbl.CfSpd, S.CfSpd, 0)
+	if type(tbl.Float) == "boolean" then S.Float = tbl.Float end
+	S.FltSpd = parseNum(tbl.FltSpd, S.FltSpd, 0)
+
+	if type(tbl.AutoUiScale) == "boolean" then S.AutoUiScale = tbl.AutoUiScale end
+	S.UiScaleMult = parseNum(tbl.UiScaleMult, S.UiScaleMult, 0.1)
+
+	if not S.Aim then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
+	if not S.Hitbox then resetHitbox() else updHitbox() end
+	if not S.Esp then hideAllEsp() else updEsp() end
+	if not S.NoClip then restoreNoClip() end
+	if not S.Fly then cleanFly() end
+	if not S.Float then cleanFloat() end
+	stepJumpPower()
+	applyAutoUiScale(true)
+
+	syncUiToState()
+	return true
+end
+
+local function loadConfig(name)
+	local tbl, clean = readConfigTable(name)
+	if not tbl then return false, clean end
+	S.SelectedConfig = clean
+	S.ConfigNameInput = clean
+	return applyConfigData(tbl), clean
+end
+
+local function deleteConfig(name)
+	local clean = sanitizeCfgName(name)
+	C.MemConfigs[clean] = nil
+	if hasFs() and type(delfile) == "function" then
+		pcall(function()
+			local p = cfgPath(clean)
+			if isfile(p) then
+				delfile(p)
+			end
+		end)
+	end
+	if sanitizeCfgName(S.AutoLoadName) == clean then
+		S.AutoLoadName = "default"
+		saveMeta()
+	end
+	local remaining = listConfigs()
+	S.SelectedConfig = remaining[1] or "default"
+	return true, clean
+end
+
+notifyMsg = function(title, content, duration)
+	if unloaded then return end
+	pcall(function()
+		if WindUI and WindUI.Notify then
+			WindUI:Notify({
+				Title = title,
+				Content = content,
+				Duration = duration or 3,
+			})
+		end
+	end)
+end
+
+-- ================= UNLOAD HUB =================
+local function unloadHub()
+	if unloaded then return end
+	unloaded = true
+
+	S.Aim = false
+	S.Hold = false
+	S.Holding = false
+	S.Hitbox = false
+	S.Esp = false
+	S.InfJ = false
+	S.NoClip = false
+	S.Fly = false
+	S.AntiAfk = false
+	S.Tech = false
+	S.Cf = false
+	S.Float = false
+	S.AutoLoad = false
+	C.Locked = nil
+
+	for i = #conns, 1, -1 do
+		local c = conns[i]
+		pcall(function() if c then c:Disconnect() end end)
+		conns[i] = nil
+	end
+
+	restoreJumpPower()
+	cleanFly()
+	cleanFloat()
+	restoreNoClip()
+	resetHitbox()
+	destroyAimVis()
+	clearAllEsp()
+	clearUiScales()
+
+	pcall(function()
+		if Window and Window.Destroy then
+			Window:Destroy()
+		end
+	end)
+
+	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
+		if root then
+			pcall(function()
+				for _, child in ipairs(root:GetChildren()) do
+					if child:IsA("ScreenGui") then
+						local n = child.Name:lower()
+						if n:find("windui") or n:find("xstarxhub") then
+							child:Destroy()
+						end
+					end
+				end
+			end)
+		end
+	end
+end
+
+-- ================= INPUT & RENDER LOOP =================
+track(UIS.JumpRequest:Connect(function()
+	if unloaded then return end
+	if S.InfJ then
+		stepJumpPower()
+		local h = hum()
+		if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end
+end))
+
+track(UIS.InputBegan:Connect(function(inp, gp)
+	if unloaded or gp then return end
+	if inp.KeyCode == Enum.KeyCode.End then
+		unloadHub()
+		return
+	end
+	if S.Aim and S.Hold and inp.KeyCode == S.Key then S.Holding = true end
+	if S.Tech and inp.KeyCode == S.TechKey then doFling() end
+	if S.Float then
+		if inp.KeyCode == Enum.KeyCode.E then S.FltU = true
+		elseif inp.KeyCode == Enum.KeyCode.R then S.FltD = true end
+	end
+	if S.Fly then
+		if inp.KeyCode == Enum.KeyCode.Space or inp.KeyCode == Enum.KeyCode.E then S.FlyU = true
+		elseif inp.KeyCode == Enum.KeyCode.LeftControl or inp.KeyCode == Enum.KeyCode.Q then S.FlyD = true end
+	end
+end))
+
+track(UIS.InputEnded:Connect(function(inp, gp)
+	if unloaded or gp then return end
+	if S.Hold and inp.KeyCode == S.Key then S.Holding = false end
+	if S.Float then
+		if inp.KeyCode == Enum.KeyCode.E then S.FltU = false
+		elseif inp.KeyCode == Enum.KeyCode.R then S.FltD = false end
+	end
+	if S.Fly then
+		if inp.KeyCode == Enum.KeyCode.Space or inp.KeyCode == Enum.KeyCode.E then S.FlyU = false
+		elseif inp.KeyCode == Enum.KeyCode.LeftControl or inp.KeyCode == Enum.KeyCode.Q then S.FlyD = false end
+	end
+end))
+
+track(RunService.RenderStepped:Connect(function(dt)
+	if unloaded then return end
+	pcall(function()
+		applyAutoUiScale(false)
+		stepJumpPower()
+		if S.Aim then stepAim(dt) else hideAimVis() end
+		if S.Hitbox and S.HitScale > 1 then updHitbox() elseif not S.Hitbox then resetHitbox() end
+		if S.Esp then updEsp() end
+		if S.NoClip then stepNoClip() else restoreNoClip() end
+		if S.Fly then stepFly() elseif C.FlyBV or C.FlyBG then cleanFly() end
+		if S.Cf then
+			local h, r = hum(), hrp()
+			if h and r and h.MoveDirection.Magnitude > 0 then
+				r.CFrame += h.MoveDirection * (S.CfSpd * dt)
+			end
+		end
+		if S.Float then
+			local r = hrp()
+			if r then
+				if not C.FltBV or C.FltBV.Parent ~= r then
+					if C.FltBV then pcall(function() C.FltBV:Destroy() end) end
+					C.FltBV = Instance.new("BodyVelocity")
+					C.FltBV.MaxForce = Vector3.new(0, 1e5, 0)
+					C.FltBV.Velocity = Vector3.zero
+					C.FltBV.Parent = r
+				end
+				local vy = (S.FltU and S.FltSpd or 0) + (S.FltD and -S.FltSpd or 0)
+				C.FltBV.Velocity = Vector3.new(0, vy, 0)
+			end
+		elseif C.FltBV then
+			cleanFloat()
+		end
+	end)
+end))
+
+-- ================= UI CONTROLS (WINDUI) =================
+local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
+local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
+local MovementTab = Window:Tab({ Title = "Movement Tech", Icon = "zap" })
+local ScriptsTab = Window:Tab({ Title = "Scripts", Icon = "code" })
+local ConfigTab = Window:Tab({ Title = "Config", Icon = "settings" })
+
+local UI = {}
+local syncingUi = false
+
+local function setElemValue(elem, val)
+	if not elem then return end
+	pcall(function()
+		if type(elem.Set) == "function" then
+			elem:Set(val)
+		elseif type(elem.Select) == "function" then
+			elem:Select(val)
+		end
+	end)
+end
+
+-- Aimbot controls
+CombatTab:Section({ Title = "Aimbot" })
+UI.aim_toggle = CombatTab:Toggle({ Title = "Enable Aimbot", Value = S.Aim, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Aim = v; if not v then S.Holding = false; C.Locked = nil; hideAimVis() end
+end })
+UI.aim_hold = CombatTab:Toggle({ Title = "Aimbot Hold Mode (Q)", Value = S.Hold, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Hold = v; if not v then S.Holding = false end
+end })
+UI.aim_part = CombatTab:Dropdown({ Title = "Aim Part", Values = { "Head", "HumanoidRootPart", "UpperTorso" }, Value = S.Part, Callback = function(o)
+	if unloaded or syncingUi then return end
+	S.Part = type(o) == "table" and (o[1] or "Head") or tostring(o or "Head")
+end })
+UI.aim_mode = CombatTab:Dropdown({ Title = "Priority", Values = { "Screen FOV", "3D Distance", "Lowest HP" }, Value = S.Mode, Callback = function(o)
+	if unloaded or syncingUi then return end
+	S.Mode = type(o) == "table" and (o[1] or "Screen FOV") or tostring(o or "Screen FOV")
+end })
+UI.aim_fov = CombatTab:Input({
+	Title = "FOV Radius (px, decimal / unlimited)", Value = tostring(S.FovR), Placeholder = "e.g. 140 or 125.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.FovR = parseNum(v, S.FovR, 0.1); updAimVis()
+	end,
+})
+UI.aim_smooth = CombatTab:Input({
+	Title = "Smoothness (decimal / unlimited)", Value = tostring(S.Smooth), Placeholder = "e.g. 5 or 2.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.Smooth = parseNum(v, S.Smooth, 0.1)
+	end,
+})
+UI.aim_team = CombatTab:Toggle({ Title = "Team Check", Value = S.Team, Callback = function(v) if not unloaded and not syncingUi then S.Team = v end end })
+UI.aim_wall = CombatTab:Toggle({ Title = "Wall Check", Value = S.Wall, Callback = function(v) if not unloaded and not syncingUi then S.Wall = v end end })
+UI.aim_sticky = CombatTab:Toggle({ Title = "Sticky Lock", Value = S.Sticky, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Sticky = v; if not v then C.Locked = nil end
+end })
+UI.aim_pred = CombatTab:Toggle({ Title = "Prediction", Value = S.Pred, Callback = function(v) if not unloaded and not syncingUi then S.Pred = v end end })
+UI.aim_pred_amount = CombatTab:Input({
+	Title = "Prediction Amount (decimal / unlimited)", Value = tostring(S.PredA), Placeholder = "e.g. 0.12 or 0.165",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.PredA = parseNum(v, S.PredA, 0)
+	end,
+})
+UI.aim_trig = CombatTab:Toggle({ Title = "Triggerbot", Value = S.Trig, Callback = function(v) if not unloaded and not syncingUi then S.Trig = v end end })
+UI.aim_fov_vis = CombatTab:Toggle({ Title = "Show FOV Circle", Value = S.ShowFov, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.ShowFov = v; updAimVis()
+end })
+UI.aim_line_vis = CombatTab:Toggle({ Title = "Show Target Line", Value = S.ShowLine, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.ShowLine = v; if not v and C.Line then C.Line.Visible = false end
+end })
+
+-- Hitbox controls (Head & Body)
+CombatTab:Section({ Title = "Hitbox Expander" })
+UI.hitbox_parts = CombatTab:Dropdown({ Title = "Hitbox Parts", Values = { "Both", "Head", "HumanoidRootPart" }, Value = S.HitTarget, Callback = function(o)
+	if unloaded or syncingUi then return end
+	S.HitTarget = type(o) == "table" and (o[1] or "Both") or tostring(o or "Both")
+	if S.Hitbox then updHitbox() end
+end })
+UI.hitbox_input = CombatTab:Input({
+	Title = "Hitbox Size (x, decimal / unlimited)", Value = tostring(S.HitScale), Placeholder = "e.g. 1 or 4.5 or 25",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.HitScale = parseNum(v, S.HitScale, 0.1); if S.Hitbox then updHitbox() end
+	end,
+})
+UI.hitbox_toggle = CombatTab:Toggle({ Title = "Enable Hitbox", Value = S.Hitbox, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Hitbox = v; if not v then resetHitbox() end
+end })
+
+-- ESP controls
+VisualsTab:Section({ Title = "ESP" })
+UI.esp_toggle = VisualsTab:Toggle({ Title = "Enable ESP", Value = S.Esp, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Esp = v; if v then updEsp() else hideAllEsp() end
+end })
+UI.esp_box = VisualsTab:Toggle({ Title = "Boxes", Value = S.EspBox, Callback = function(v) if not unloaded and not syncingUi then S.EspBox = v; refEsp() end end })
+UI.esp_outline = VisualsTab:Toggle({ Title = "Box Outline", Value = S.EspOut, Callback = function(v) if not unloaded and not syncingUi then S.EspOut = v; refEsp() end end })
+UI.esp_filled = VisualsTab:Toggle({ Title = "Filled Box", Value = S.EspFill, Callback = function(v) if not unloaded and not syncingUi then S.EspFill = v; refEsp() end end })
+UI.esp_tracers = VisualsTab:Toggle({ Title = "Tracers", Value = S.EspTrace, Callback = function(v) if not unloaded and not syncingUi then S.EspTrace = v; refEsp() end end })
+UI.esp_names = VisualsTab:Toggle({ Title = "Names", Value = S.EspName, Callback = function(v) if not unloaded and not syncingUi then S.EspName = v; refEsp() end end })
+UI.esp_health = VisualsTab:Toggle({ Title = "Health Bar", Value = S.EspHp, Callback = function(v) if not unloaded and not syncingUi then S.EspHp = v; refEsp() end end })
+UI.esp_distance = VisualsTab:Toggle({ Title = "Distance", Value = S.EspDist, Callback = function(v) if not unloaded and not syncingUi then S.EspDist = v; refEsp() end end })
+UI.esp_max_distance = VisualsTab:Input({
+	Title = "Max Distance (studs, decimal / unlimited)", Value = tostring(S.EspMax), Placeholder = "e.g. 1000 or 2500.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.EspMax = parseNum(v, S.EspMax, 0.1); refEsp()
+	end,
+})
+
+-- Movement Tech controls (Persistent Jump Height, NoClip, Fly, Anti-AFK, CFrame Speed, Float, Ultimate Tech)
+MovementTab:Section({ Title = "Jump / NoClip / Fly / Anti-AFK" })
+UI.jump_height_input = MovementTab:Input({
+	Title = "Jump Height (decimal / unlimited)", Value = tostring(S.JumpPower), Placeholder = "e.g. 50 or 100 or 150.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.JumpPower = parseNum(v, S.JumpPower, 0)
+		stepJumpPower()
+	end,
+})
+UI.inf_jump_toggle = MovementTab:Toggle({ Title = "Enable Infinite Jump", Value = S.InfJ, Callback = function(v) if not unloaded and not syncingUi then S.InfJ = v end end })
+UI.noclip_toggle = MovementTab:Toggle({
+	Title = "Enable NoClip", Value = S.NoClip,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.NoClip = v
+		if not v then restoreNoClip() end
+	end,
+})
+UI.fly_toggle = MovementTab:Toggle({
+	Title = "Enable Fly", Value = S.Fly,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.Fly = v
+		if not v then cleanFly() end
+	end,
+})
+UI.fly_speed_input = MovementTab:Input({
+	Title = "Fly Speed (decimal / unlimited)", Value = tostring(S.FlySpd), Placeholder = "e.g. 60 or 120.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.FlySpd = parseNum(v, S.FlySpd, 0)
+	end,
+})
+UI.anti_afk_toggle = MovementTab:Toggle({
+	Title = "Enable Anti-AFK", Value = S.AntiAfk,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.AntiAfk = v
+	end,
+})
+
+MovementTab:Section({ Title = "CFrame Walkspeed" })
+UI.cframe_ws_input = MovementTab:Input({
+	Title = "CFrame Speed Amount (decimal / unlimited)", Value = tostring(S.CfSpd), Placeholder = "e.g. 50 or 75.5 or 9999",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.CfSpd = parseNum(v, S.CfSpd, 0)
+	end,
+})
+UI.cframe_ws_toggle = MovementTab:Toggle({ Title = "Enable CFrame Walkspeed", Value = S.Cf, Callback = function(v) if not unloaded and not syncingUi then S.Cf = v end end })
+
+MovementTab:Section({ Title = "Float Tech" })
+UI.float_toggle = MovementTab:Toggle({ Title = "Enable Float", Value = S.Float, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.Float = v; if not v then cleanFloat() end
+end })
+UI.float_speed = MovementTab:Input({
+	Title = "Float Speed (decimal / unlimited)", Value = tostring(S.FltSpd), Placeholder = "e.g. 50 or 32.5",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.FltSpd = parseNum(v, S.FltSpd, 0)
+	end,
+})
+
+MovementTab:Section({ Title = "Ultimate Tech" })
+UI.ultimate_toggle = MovementTab:Toggle({ Title = "Enable Ultimate Tech", Value = S.Tech, Callback = function(v) if not unloaded and not syncingUi then S.Tech = v end end })
+UI.ultimate_fling_vec = MovementTab:Input({
+	Title = "Fling Velocity (x,y,z, decimal / unlimited)", Value = "500, 100, 0", Placeholder = "e.g. 500, 100.5, 0",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.FlingVec = parseVec3(v, S.FlingVec)
+	end,
+})
+UI.ultimate_keybind = MovementTab:Keybind({
+	Title = "Ultimate Tech Keybind", Value = S.TechKey.Name,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		if typeof(v) == "EnumItem" then S.TechKey = v
+		elseif type(v) == "string" and v ~= "" then
+			local ok, kb = pcall(function() return Enum.KeyCode[v] end)
+			if ok and kb then S.TechKey = kb end
+		end
+	end,
+})
+
+-- Scripts Tab
+ScriptsTab:Section({ Title = "External Scripts" })
+
+local EXTERNAL_SCRIPTS = {
+	{
+		Title = "Auto Click",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click",
+	},
+	{
+		Title = "Avatar Copier",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts",
+	},
+	{
+		Title = "Avatar Studio",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Studio%20Script",
+	},
+	{
+		Title = "Emote and Bundles",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script",
+	},
+	{
+		Title = "Emote and Bundles 2",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202",
+	},
+	{
+		Title = "Free Cam",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Free%20Cam%20Scripts",
+	},
+	{
+		Title = "Save Position",
+		Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Save%20Position%20Scripts",
+	},
+	{
+		Title = "Infinite Yield",
+		Url = "https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source",
+	},
+}
+
+for _, item in ipairs(EXTERNAL_SCRIPTS) do
+	ScriptsTab:Button({
+		Title = item.Title,
+		Callback = function()
+			if unloaded then return end
+			task.spawn(function()
+				local okFetch, body = pcall(function()
+					return game:HttpGet(item.Url)
+				end)
+				if not okFetch or type(body) ~= "string" or body == "" then
+					notifyMsg(item.Title, "Failed to fetch script.", 3)
+					return
+				end
+				local fn, loadErr = loadstring(body)
+				if not fn then
+					notifyMsg(item.Title, tostring(loadErr), 3.5)
+					return
+				end
+				local okRun, runErr = pcall(fn)
+				if okRun then
+					notifyMsg(item.Title, "Executed successfully.", 2)
+				else
+					notifyMsg(item.Title, tostring(runErr), 3.5)
+				end
+			end)
+		end,
+	})
+end
+
+-- Config Manager, Auto Scale UI & Unload controls
+ConfigTab:Section({ Title = "Device Screen Auto Scale" })
+UI.auto_ui_scale = ConfigTab:Toggle({
+	Title = "Auto Scale UI By Screen", Value = S.AutoUiScale,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.AutoUiScale = v
+		applyAutoUiScale(true)
+	end,
+})
+UI.ui_scale_mult = ConfigTab:Input({
+	Title = "UI Scale Multiplier (decimal / unlimited)", Value = tostring(S.UiScaleMult), Placeholder = "e.g. 1 or 1.15 or 0.85",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.UiScaleMult = parseNum(v, S.UiScaleMult, 0.1)
+		applyAutoUiScale(true)
+	end,
+})
+
+ConfigTab:Section({ Title = "Config Manager" })
+UI.config_name_input = ConfigTab:Input({
+	Title = "Config Name (Create / Save)", Value = S.ConfigNameInput, Placeholder = "e.g. default or rage",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.ConfigNameInput = sanitizeCfgName(v)
+	end,
+})
+
+local initialConfigs = listConfigs()
+S.SelectedConfig = table.find(initialConfigs, S.AutoLoadName) and S.AutoLoadName or (initialConfigs[1] or "default")
+
+UI.config_dropdown = ConfigTab:Dropdown({
+	Title = "Select Config", Values = initialConfigs, Value = S.SelectedConfig,
+	Callback = function(o)
+		if unloaded or syncingUi then return end
+		local chosen = sanitizeCfgName(type(o) == "table" and (o[1] or S.SelectedConfig) or (o or S.SelectedConfig))
+		S.SelectedConfig = chosen
+		S.ConfigNameInput = chosen
+	end,
+})
+
+local function refreshConfigDropdown(selectName)
+	if unloaded then return end
+	local items = listConfigs()
+	local target = selectName and sanitizeCfgName(selectName) or S.SelectedConfig
+	if not table.find(items, target) then
+		target = items[1] or "default"
+	end
+	S.SelectedConfig = target
+	pcall(function()
+		if UI.config_dropdown and type(UI.config_dropdown.Refresh) == "function" then
+			UI.config_dropdown:Refresh(items)
+		end
+	end)
+	setElemValue(UI.config_dropdown, target)
+end
+
+ConfigTab:Button({
+	Title = "Create / Save Config",
+	Callback = function()
+		if unloaded then return end
+		local targetName = sanitizeCfgName(S.ConfigNameInput ~= "" and S.ConfigNameInput or S.SelectedConfig)
+		local _, clean = saveConfig(targetName)
+		refreshConfigDropdown(clean)
+		if S.AutoLoad then
+			S.AutoLoadName = clean
+			saveMeta()
+		end
+		notifyMsg("Config Saved", "Saved config: " .. clean, 2.5)
+	end,
+})
+
+ConfigTab:Button({
+	Title = "Load Config",
+	Callback = function()
+		if unloaded then return end
+		local targetName = sanitizeCfgName(S.SelectedConfig ~= "" and S.SelectedConfig or S.ConfigNameInput)
+		local ok, clean = loadConfig(targetName)
+		if ok then
+			refreshConfigDropdown(clean)
+			notifyMsg("Config Loaded", "Loaded config: " .. clean, 2.5)
+		else
+			notifyMsg("Config Not Found", "Config '" .. clean .. "' does not exist.", 3)
+		end
+	end,
+})
+
+ConfigTab:Button({
+	Title = "Delete Config",
+	Callback = function()
+		if unloaded then return end
+		local targetName = sanitizeCfgName(S.SelectedConfig ~= "" and S.SelectedConfig or S.ConfigNameInput)
+		deleteConfig(targetName)
+		refreshConfigDropdown(S.SelectedConfig)
+		notifyMsg("Config Deleted", "Deleted config: " .. targetName, 2.5)
+	end,
+})
+
+ConfigTab:Section({ Title = "Auto Load" })
+UI.auto_load_toggle = ConfigTab:Toggle({
+	Title = "Auto Load Selected Config", Value = S.AutoLoad,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.AutoLoad = v
+		S.AutoLoadName = sanitizeCfgName(S.SelectedConfig ~= "" and S.SelectedConfig or S.ConfigNameInput)
+		saveMeta()
+		if v then
+			saveConfig(S.AutoLoadName)
+			refreshConfigDropdown(S.AutoLoadName)
+		end
+		notifyMsg("Auto Load", (v and "Enabled for '" or "Disabled (target '") .. S.AutoLoadName .. "')", 2.5)
+	end,
+})
+
+ConfigTab:Section({ Title = "Hub Control" })
+ConfigTab:Button({
+	Title = "Unload Hub",
+	Callback = function()
+		unloadHub()
+	end,
+})
+
+syncUiToState = function()
+	if unloaded then return end
+	syncingUi = true
+	setElemValue(UI.aim_toggle, S.Aim)
+	setElemValue(UI.aim_hold, S.Hold)
+	setElemValue(UI.aim_part, S.Part)
+	setElemValue(UI.aim_mode, S.Mode)
+	setElemValue(UI.aim_fov, tostring(S.FovR))
+	setElemValue(UI.aim_smooth, tostring(S.Smooth))
+	setElemValue(UI.aim_team, S.Team)
+	setElemValue(UI.aim_wall, S.Wall)
+	setElemValue(UI.aim_sticky, S.Sticky)
+	setElemValue(UI.aim_pred, S.Pred)
+	setElemValue(UI.aim_pred_amount, tostring(S.PredA))
+	setElemValue(UI.aim_trig, S.Trig)
+	setElemValue(UI.aim_fov_vis, S.ShowFov)
+	setElemValue(UI.aim_line_vis, S.ShowLine)
+
+	setElemValue(UI.hitbox_parts, S.HitTarget)
+	setElemValue(UI.hitbox_input, tostring(S.HitScale))
+	setElemValue(UI.hitbox_toggle, S.Hitbox)
+
+	setElemValue(UI.esp_toggle, S.Esp)
+	setElemValue(UI.esp_box, S.EspBox)
+	setElemValue(UI.esp_outline, S.EspOut)
+	setElemValue(UI.esp_filled, S.EspFill)
+	setElemValue(UI.esp_tracers, S.EspTrace)
+	setElemValue(UI.esp_names, S.EspName)
+	setElemValue(UI.esp_health, S.EspHp)
+	setElemValue(UI.esp_distance, S.EspDist)
+	setElemValue(UI.esp_max_distance, tostring(S.EspMax))
+
+	setElemValue(UI.jump_height_input, tostring(S.JumpPower))
+	setElemValue(UI.inf_jump_toggle, S.InfJ)
+	setElemValue(UI.noclip_toggle, S.NoClip)
+	setElemValue(UI.fly_toggle, S.Fly)
+	setElemValue(UI.fly_speed_input, tostring(S.FlySpd))
+	setElemValue(UI.anti_afk_toggle, S.AntiAfk)
+
+	setElemValue(UI.ultimate_toggle, S.Tech)
+	setElemValue(UI.ultimate_fling_vec, string.format("%s, %s, %s", tostring(S.FlingVec.X), tostring(S.FlingVec.Y), tostring(S.FlingVec.Z)))
+	setElemValue(UI.ultimate_keybind, S.TechKey.Name)
+
+	setElemValue(UI.cframe_ws_input, tostring(S.CfSpd))
+	setElemValue(UI.cframe_ws_toggle, S.Cf)
+
+	setElemValue(UI.float_toggle, S.Float)
+	setElemValue(UI.float_speed, tostring(S.FltSpd))
+
+	setElemValue(UI.auto_ui_scale, S.AutoUiScale)
+	setElemValue(UI.ui_scale_mult, tostring(S.UiScaleMult))
+	setElemValue(UI.auto_load_toggle, S.AutoLoad)
+	setElemValue(UI.config_name_input, S.ConfigNameInput)
+	syncingUi = false
+end
+
+-- Boot auto-load if enabled
+loadMeta()
+refreshConfigDropdown(S.AutoLoad and S.AutoLoadName or S.SelectedConfig)
+if S.AutoLoad then
+	local ok, clean = loadConfig(S.AutoLoadName)
+	if ok then
+		refreshConfigDropdown(clean)
+		notifyMsg("Auto Load", "Auto loaded config: " .. clean, 2.5)
+	end
+end
+
+stepJumpPower()
+applyAutoUiScale(true)
+
+print("XStarXHub (WindUI + Scripts Tab) loaded")
