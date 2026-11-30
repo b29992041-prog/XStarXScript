@@ -1412,10 +1412,9 @@ ScriptsTab:Section({ Title = "External Scripts" })
 
 local EXTERNAL_SCRIPTS = {
 	{ Title = "Auto Click", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click" },
-	{ Title = "Avatar Copier", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts" },
-	{ Title = "Avatar Studio", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Studio%20Script" },
-	{ Title = "Emote and Bundles", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script" },
-	{ Title = "Emote and Bundles 2", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202" },
+	{ Title = "Avatar Copier and Studio", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts" },
+	{ Title = "Bundles and Emote(7d7y Hub)", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script" },
+	{ Title = "Bundles and Emote 2(Bundles Free)", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202" },
 	{ Title = "Free Cam", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Free%20Cam%20Scripts" },
 	{ Title = "Save Position", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Save%20Position%20Scripts" },
 	{ Title = "Infinite Yield", Url = "https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source" },
