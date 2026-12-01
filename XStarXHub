@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Cleaned, Stabilized + Auto-Save on Auto Load + Aimbot)
+đ-- XStarXHub | WindUI Script (Clean WindUI)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -19,7 +19,6 @@ local function track(conn)
 	return conn
 end
 
--- Create the main WindUI hub window
 local Window = WindUI:CreateWindow({
 	Title = "XStarXHub",
 	Icon = "sparkles",
@@ -30,21 +29,16 @@ local Window = WindUI:CreateWindow({
 	ToggleKey = Enum.KeyCode.RightShift,
 })
 
--- Feature and configuration state table (S = Settings)
 local S = {
-	-- Aimbot settings
 	Aim = false, Hold = false, Holding = false, Key = Enum.KeyCode.Q, Part = "Head",
 	SmartPart = true, RandPart = false, Mode = "Screen FOV", MaxD = 500,
 	Pred = false, PredA = 0.12, OffsetY = 0, Team = true, Wall = true, Sticky = true,
 	AutoUnlock = true, LockMs = 120, Deadzone = 8, ClampY = true, DynFov = false, Jitter = 0,
 	ShowFov = true, FovFill = false, FovCol = Color3.fromRGB(255, 255, 255), FovR = 140, Smooth = 5,
 	ShowLine = true, ShowBox = true, ShowInfo = true, Trig = false, TrigMs = 80,
-	-- Combat settings (Hitbox Head/Body)
 	Hitbox = false, HitScale = 1, HitTarget = "Both",
-	-- Visuals settings (ESP)
 	Esp = false, EspBox = true, EspFill = false, EspOut = true, EspTrace = false,
 	EspName = true, EspHp = true, EspDist = true, EspMax = 1000,
-	-- Movement tech settings
 	JumpPower = 50,
 	InfJ = false,
 	NoClip = false,
@@ -53,17 +47,14 @@ local S = {
 	Tech = false, TechKey = Enum.KeyCode.F, FlingVec = Vector3.new(500, 100, 0),
 	Cf = false, CfSpd = 50,
 	Float = false, FltSpd = 50, FltU = false, FltD = false,
-	-- Auto scale UI settings
 	AutoUiScale = true,
 	UiScaleMult = 1.0,
-	-- Config manager state
 	AutoLoad = false,
 	AutoLoadName = "default",
 	SelectedConfig = "default",
 	ConfigNameInput = "default",
 }
 
--- Runtime cache table (C = Cache)
 local C = {
 	OrigParts = {}, Esp = {}, DrawOk = nil, FltBV = nil, FlyBV = nil, FlyBG = nil,
 	NoClipOrig = {},
@@ -149,26 +140,53 @@ local function destroyDraw(d)
 	end
 end
 
+-- ================= UI ROOTS HELPER =================
+local function getUiRoots()
+	local roots = {}
+	pcall(function()
+		if type(gethui) == "function" then
+			local hg = gethui()
+			if hg then table.insert(roots, hg) end
+		end
+	end)
+	if CoreGui and not table.find(roots, CoreGui) then
+		table.insert(roots, CoreGui)
+	end
+	local pg = Player and Player:FindFirstChild("PlayerGui")
+	if pg and not table.find(roots, pg) then
+		table.insert(roots, pg)
+	end
+	return roots
+end
+
+local function isHubScreenGui(gui)
+	if not gui or not gui:IsA("ScreenGui") then return false end
+	local n = gui.Name:lower()
+	if n:find("windui") or n:find("xstarxhub") or gui:FindFirstChild("XStarXHub_UIScale", true) then
+		return true
+	end
+	for _, lbl in ipairs(gui:GetDescendants()) do
+		if lbl:IsA("TextLabel") and (lbl.Text == "Enable Aimbot" or lbl.Text == "Enable ESP" or lbl.Text == "Enable Fly" or lbl.Text == "Config Manager") then
+			return true
+		end
+	end
+	return false
+end
+
 -- ================= AUTO SCALE UI BY DEVICE SCREEN =================
 local function getViewportSize()
 	local cam = workspace.CurrentCamera
 	if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
 		return cam.ViewportSize
 	end
-	local pg = Player and Player:FindFirstChild("PlayerGui")
-	local gui = pg and pg:FindFirstChildOfClass("ScreenGui")
-	if gui and gui.AbsoluteSize.X > 0 and gui.AbsoluteSize.Y > 0 then
-		return gui.AbsoluteSize
+	for _, root in ipairs(getUiRoots()) do
+		for _, gui in ipairs(root:GetChildren()) do
+			if gui:IsA("ScreenGui") and gui.AbsoluteSize.X > 0 and gui.AbsoluteSize.Y > 0 then
+				return gui.AbsoluteSize
+			end
+		end
 	end
 	return Vector2.new(1280, 720)
-end
-
-local function isHubScreenGui(gui)
-	if not gui or not gui:IsA("ScreenGui") then return false end
-	local n = gui.Name:lower()
-	return n:find("windui") ~= nil
-		or n:find("xstarxhub") ~= nil
-		or gui:FindFirstChild("XStarXHub_UIScale", true) ~= nil
 end
 
 local function computeDeviceUiScale(vp)
@@ -193,36 +211,32 @@ local function applyAutoUiScale(force)
 	C.LastVp = vp
 	C.LastScale = targetScale
 
-	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
-		if root then
-			pcall(function()
-				for _, gui in ipairs(root:GetChildren()) do
-					if isHubScreenGui(gui) then
-						local us = gui:FindFirstChild("XStarXHub_UIScale")
-						if not us then
-							us = Instance.new("UIScale")
-							us.Name = "XStarXHub_UIScale"
-							us.Parent = gui
-						end
-						us.Scale = targetScale
+	for _, root in ipairs(getUiRoots()) do
+		pcall(function()
+			for _, gui in ipairs(root:GetChildren()) do
+				if isHubScreenGui(gui) then
+					local us = gui:FindFirstChild("XStarXHub_UIScale")
+					if not us then
+						us = Instance.new("UIScale")
+						us.Name = "XStarXHub_UIScale"
+						us.Parent = gui
 					end
+					us.Scale = targetScale
 				end
-			end)
-		end
+			end
+		end)
 	end
 end
 
 local function clearUiScales()
-	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
-		if root then
-			pcall(function()
-				for _, obj in ipairs(root:GetDescendants()) do
-					if obj:IsA("UIScale") and obj.Name == "XStarXHub_UIScale" then
-						obj:Destroy()
-					end
+	for _, root in ipairs(getUiRoots()) do
+		pcall(function()
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("UIScale") and obj.Name == "XStarXHub_UIScale" then
+					obj:Destroy()
 				end
-			end)
-		end
+			end
+		end)
 	end
 end
 
@@ -932,8 +946,21 @@ local function readConfigTable(name)
 	return nil, clean
 end
 
+local UI = {}
+local syncingUi = false
 local syncUiToState = function() end
 local notifyMsg = function() end
+
+local function setElemValue(elem, val)
+	if not elem then return end
+	pcall(function()
+		if type(elem.Set) == "function" then
+			elem:Set(val)
+		elseif type(elem.Select) == "function" then
+			elem:Select(val)
+		end
+	end)
+end
 
 local function applyConfigData(tbl)
 	if unloaded or type(tbl) ~= "table" then return false end
@@ -1103,19 +1130,17 @@ local function unloadHub()
 		end
 	end)
 
-	for _, root in ipairs({ CoreGui, Player and Player:FindFirstChild("PlayerGui") }) do
-		if root then
-			pcall(function()
-				for _, child in ipairs(root:GetChildren()) do
-					if child:IsA("ScreenGui") then
-						local n = child.Name:lower()
-						if n:find("windui") or n:find("xstarxhub") then
-							child:Destroy()
-						end
+	for _, root in ipairs(getUiRoots()) do
+		pcall(function()
+			for _, child in ipairs(root:GetChildren()) do
+				if child:IsA("ScreenGui") then
+					local n = child.Name:lower()
+					if n:find("windui") or n:find("xstarxhub") then
+						child:Destroy()
 					end
 				end
-			end)
-		end
+			end
+		end)
 	end
 end
 
@@ -1208,20 +1233,6 @@ local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
 local MovementTab = Window:Tab({ Title = "Movement Tech", Icon = "zap" })
 local ScriptsTab = Window:Tab({ Title = "Scripts", Icon = "code" })
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "settings" })
-
-local UI = {}
-local syncingUi = false
-
-local function setElemValue(elem, val)
-	if not elem then return end
-	pcall(function()
-		if type(elem.Set) == "function" then
-			elem:Set(val)
-		elseif type(elem.Select) == "function" then
-			elem:Select(val)
-		end
-	end)
-end
 
 -- Aimbot controls
 CombatTab:Section({ Title = "Aimbot" })
@@ -1458,7 +1469,7 @@ for _, item in ipairs(EXTERNAL_SCRIPTS) do
 	})
 end
 
--- Config Manager, Auto Scale UI & Unload controls
+-- Config Tab: Auto Scale UI, Config Manager, Auto Load & Unload controls
 ConfigTab:Section({ Title = "Device Screen Auto Scale" })
 UI.auto_ui_scale = ConfigTab:Toggle({
 	Title = "Auto Scale UI By Screen", Value = S.AutoUiScale,
@@ -1657,4 +1668,4 @@ end
 stepJumpPower()
 applyAutoUiScale(true)
 
-print("XStarXHub (WindUI + Stabilized + Aimbot) loaded")
+print("XStarXHub (WindUI) loaded")
