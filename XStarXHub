@@ -1,4 +1,4 @@
-đ-- XStarXHub | WindUI Script (Clean WindUI)
+-- XStarXHub | WindUI Script (Clean WindUI)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
