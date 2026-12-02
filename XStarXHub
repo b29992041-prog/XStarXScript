@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Clean WindUI)
+-- XStarXHub | WindUI Script (Universal + Silent Aim + NPC + Safe/Drop + TP + Float + Scripts/FPS/Server)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -7,6 +7,9 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
+local Workspace = game:GetService("Workspace")
+local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
 
 local Player = Players.LocalPlayer
 local unloaded = false
@@ -36,9 +39,16 @@ local S = {
 	AutoUnlock = true, LockMs = 120, Deadzone = 8, ClampY = true, DynFov = false, Jitter = 0,
 	ShowFov = true, FovFill = false, FovCol = Color3.fromRGB(255, 255, 255), FovR = 140, Smooth = 5,
 	ShowLine = true, ShowBox = true, ShowInfo = true, Trig = false, TrigMs = 80,
-	Hitbox = false, HitScale = 1, HitTarget = "Both",
+	TargetNpc = false,
+
+	SilentAim = false, SilentNpc = false, SilentWall = false, SilentPred = 0.12, SilentFov = 180, SilentShowFov = true,
+
+	Hitbox = false, HitScale = 1, HitTarget = "Both", HitNpc = false, HitNpcScale = 6,
+
 	Esp = false, EspBox = true, EspFill = false, EspOut = true, EspTrace = false,
 	EspName = true, EspHp = true, EspDist = true, EspMax = 1000,
+	EspNpc = false, EspNpcMax = 1000,
+
 	JumpPower = 50,
 	InfJ = false,
 	NoClip = false,
@@ -47,6 +57,13 @@ local S = {
 	Tech = false, TechKey = Enum.KeyCode.F, FlingVec = Vector3.new(500, 100, 0),
 	Cf = false, CfSpd = 50,
 	Float = false, FltSpd = 50, FltU = false, FltD = false,
+
+	SafeMode = false, SafeHpPct = 0.35, SafeRisePct = 0.65, SafeSpd = 250,
+	AutoDrop = false, DropHeight = 40000, DropSpd = 50000,
+
+	TpPlayer = false, TpNpc = false, TpHeight = 12, TpSpd = 250, SelectedPlayer = "", SelectedNpc = "",
+
+	ShowFloatBtn = true,
 	AutoUiScale = true,
 	UiScaleMult = 1.0,
 	AutoLoad = false,
@@ -56,11 +73,16 @@ local S = {
 }
 
 local C = {
-	OrigParts = {}, Esp = {}, DrawOk = nil, FltBV = nil, FlyBV = nil, FlyBG = nil,
+	OrigParts = {}, Esp = {}, EspNpcs = {}, DrawOk = nil, FltBV = nil, FlyBV = nil, FlyBG = nil,
 	NoClipOrig = {},
 	OrigJumpPower = nil, OrigUseJumpPower = nil, LastJumpHum = nil,
 	Locked = nil, LastLost = 0, LastTrig = 0, LastRand = 0, RandPart = "Head",
-	Circle = nil, Line = nil, Box = nil, Label = nil,
+	SilentTarget = nil, SilentPos = nil,
+	IsFleeing = false, IsDropping = false,
+	TpActive = false, TpTargetPart = nil,
+	CachedNpcs = {},
+	Circle = nil, Line = nil, Box = nil, Label = nil, SilentCircle = nil,
+	FloatGui = nil,
 	MemConfigs = {}, MemMeta = { AutoLoad = false, AutoLoadName = "default" },
 	LastVp = Vector2.zero, LastScale = nil,
 }
@@ -140,7 +162,40 @@ local function destroyDraw(d)
 	end
 end
 
--- ================= UI ROOTS HELPER =================
+-- ================= NPC CACHE =================
+local function isNpcModel(obj)
+	if not obj or not obj:IsA("Model") then return false end
+	if obj == Player.Character or Players:GetPlayerFromCharacter(obj) then return false end
+	local h = obj:FindFirstChildOfClass("Humanoid")
+	local r = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+	return h ~= nil and r ~= nil
+end
+
+local function scanNpcs()
+	table.clear(C.CachedNpcs)
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if isNpcModel(obj) then
+			C.CachedNpcs[obj] = true
+		end
+	end
+end
+
+scanNpcs()
+track(Workspace.DescendantAdded:Connect(function(desc)
+	if unloaded then return end
+	task.delay(0.5, function()
+		if not unloaded and desc and desc.Parent and isNpcModel(desc) then
+			C.CachedNpcs[desc] = true
+		end
+	end)
+end))
+track(Workspace.DescendantRemoving:Connect(function(desc)
+	if C.CachedNpcs[desc] then
+		C.CachedNpcs[desc] = nil
+	end
+end))
+
+-- ================= UI ROOTS & AUTO SCALE =================
 local function getUiRoots()
 	local roots = {}
 	pcall(function()
@@ -161,6 +216,7 @@ end
 
 local function isHubScreenGui(gui)
 	if not gui or not gui:IsA("ScreenGui") then return false end
+	if gui == C.FloatGui then return false end
 	local n = gui.Name:lower()
 	if n:find("windui") or n:find("xstarxhub") or gui:FindFirstChild("XStarXHub_UIScale", true) then
 		return true
@@ -173,7 +229,6 @@ local function isHubScreenGui(gui)
 	return false
 end
 
--- ================= AUTO SCALE UI BY DEVICE SCREEN =================
 local function getViewportSize()
 	local cam = workspace.CurrentCamera
 	if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
@@ -240,7 +295,7 @@ local function clearUiScales()
 	end
 end
 
--- ================= AIMBOT =================
+-- ================= AIMBOT & SILENT AIM =================
 local function hideAimVis()
 	pcall(function()
 		for _, d in ipairs({ C.Circle, C.Line, C.Box, C.Label }) do
@@ -249,8 +304,14 @@ local function hideAimVis()
 	end)
 end
 
+local function hideSilentVis()
+	pcall(function()
+		if C.SilentCircle then C.SilentCircle.Visible = false end
+	end)
+end
+
 local function destroyAimVis()
-	for _, k in ipairs({ "Circle", "Line", "Box", "Label" }) do
+	for _, k in ipairs({ "Circle", "Line", "Box", "Label", "SilentCircle" }) do
 		destroyDraw(C[k])
 		C[k] = nil
 	end
@@ -262,7 +323,7 @@ local function effFov(cam)
 	return math.clamp(S.FovR * math.clamp(70 / f, 0.5, 2.0), 1, 5000)
 end
 
-local function updAimVis(sp, pl, h, rad)
+local function updAimVis(sp, labelText, h, rad)
 	if unloaded or not drawOk() then return end
 	pcall(function()
 		local cam = workspace.CurrentCamera
@@ -283,7 +344,7 @@ local function updAimVis(sp, pl, h, rad)
 				C.Circle.Position = ctr
 			end
 		end
-		local hasT = active and sp ~= nil and pl ~= nil
+		local hasT = active and sp ~= nil and labelText ~= nil
 		if C.Line then
 			C.Line.Visible = hasT and S.ShowLine
 			if C.Line.Visible then C.Line.Color, C.Line.From, C.Line.To = S.FovCol, ctr, sp end
@@ -295,7 +356,7 @@ local function updAimVis(sp, pl, h, rad)
 		if C.Label then
 			C.Label.Visible = hasT and S.ShowInfo
 			if C.Label.Visible then
-				C.Label.Text = string.format("%s [%d HP]", pl.DisplayName, h and math.floor(h.Health) or 0)
+				C.Label.Text = string.format("%s [%d HP]", labelText, h and math.floor(h.Health) or 0)
 				C.Label.Position = Vector2.new(sp.X, sp.Y + 16)
 			end
 		end
@@ -315,12 +376,13 @@ local function pickPartName()
 	return S.Part
 end
 
-local function resolvePart(c)
+local function resolvePart(c, preferredName)
 	if not c then return nil end
-	local p = c:FindFirstChild(pickPartName())
+	local name = preferredName or pickPartName()
+	local p = c:FindFirstChild(name)
 	if p and p:IsA("BasePart") then return p end
-	if S.SmartPart then
-		for _, n in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head" }) do
+	if S.SmartPart or preferredName then
+		for _, n in ipairs({ "Head", "HumanoidRootPart", "UpperTorso", "Torso" }) do
 			local x = c:FindFirstChild(n)
 			if x and x:IsA("BasePart") then return x end
 		end
@@ -328,8 +390,8 @@ local function resolvePart(c)
 	return nil
 end
 
-local function visibleRay(cam, pt, tc)
-	if not S.Wall then return true end
+local function visibleRay(cam, pt, tc, checkWall)
+	if not checkWall then return true end
 	local list = {}
 	if Player.Character then table.insert(list, Player.Character) end
 	if tc then table.insert(list, tc) end
@@ -337,23 +399,31 @@ local function visibleRay(cam, pt, tc)
 	return workspace:Raycast(cam.CFrame.Position, pt.Position - cam.CFrame.Position, rayParams) == nil
 end
 
-local function evalTarget(cam, myHRP, ctr, rad, other)
-	if not other or other == Player then return nil end
-	if S.Team and Player.Team and other.Team and other.Team == Player.Team then return nil end
-	local c = other.Character
-	local h = c and c:FindFirstChildOfClass("Humanoid")
-	local pt = resolvePart(c)
-	if not c or not h or h.Health <= 0 or not pt then return nil end
+local function evalEntity(cam, myHRP, ctr, rad, model, label, isPlayer, teamCheck, wallCheck, predEnabled, predAmt, offsetY, maxDist, mode)
+	if not model then return nil end
+	local h = model:FindFirstChildOfClass("Humanoid")
+	local pt = resolvePart(model)
+	if not h or h.Health <= 0 or not pt then return nil end
 	local d3 = myHRP and (myHRP.Position - pt.Position).Magnitude or 0
-	if d3 > S.MaxD then return nil end
-	local aimPos = pt.Position + Vector3.new(0, S.OffsetY, 0) + (S.Pred and (pt.AssemblyLinearVelocity * S.PredA) or Vector3.zero)
+	if d3 > maxDist then return nil end
+	local aimPos = pt.Position + Vector3.new(0, offsetY or 0, 0) + (predEnabled and (pt.AssemblyLinearVelocity * (predAmt or 0)) or Vector3.zero)
 	local sp, onS = cam:WorldToViewportPoint(aimPos)
 	if not onS or sp.Z <= 0 then return nil end
 	local sv = Vector2.new(sp.X, sp.Y)
 	local d2 = (sv - ctr).Magnitude
-	if d2 > rad or not visibleRay(cam, pt, c) then return nil end
-	local metric = S.Mode == "3D Distance" and d3 or (S.Mode == "Lowest HP" and h.Health or d2)
-	return { Player = other, Humanoid = h, AimPos = aimPos, ScreenPos = sv, Dist2 = d2, Metric = metric }
+	if d2 > rad or not visibleRay(cam, pt, model, wallCheck) then return nil end
+	local metric = mode == "3D Distance" and d3 or (mode == "Lowest HP" and h.Health or d2)
+	return {
+		Key = isPlayer and Players:GetPlayerFromCharacter(model) or model,
+		Model = model,
+		Part = pt,
+		Label = label,
+		Humanoid = h,
+		AimPos = aimPos,
+		ScreenPos = sv,
+		Dist2 = d2,
+		Metric = metric,
+	}
 end
 
 local function getTarget(rad)
@@ -362,23 +432,49 @@ local function getTarget(rad)
 	local myHRP = hrp()
 	local ctr = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
 	local now = os.clock() * 1000
+
 	if S.AutoUnlock and C.Locked then
-		local lc = C.Locked.Character
-		local lh = lc and lc:FindFirstChildOfClass("Humanoid")
-		if not lc or not lh or lh.Health <= 0 then C.Locked = nil end
+		local lm = typeof(C.Locked) == "Instance" and C.Locked:IsA("Player") and C.Locked.Character or C.Locked
+		local lh = lm and lm:FindFirstChildOfClass("Humanoid")
+		if not lm or not lm.Parent or not lh or lh.Health <= 0 then C.Locked = nil end
 	end
+
 	if S.Sticky and C.Locked then
-		local st = evalTarget(cam, myHRP, ctr, rad, C.Locked)
+		local st
+		if typeof(C.Locked) == "Instance" and C.Locked:IsA("Player") then
+			if not (S.Team and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team) then
+				st = evalEntity(cam, myHRP, ctr, rad, C.Locked.Character, C.Locked.DisplayName, true, S.Team, S.Wall, S.Pred, S.PredA, S.OffsetY, S.MaxD, S.Mode)
+			end
+		elseif S.TargetNpc and typeof(C.Locked) == "Instance" and C.Locked:IsA("Model") then
+			st = evalEntity(cam, myHRP, ctr, rad, C.Locked, "[NPC] " .. C.Locked.Name, false, false, S.Wall, S.Pred, S.PredA, S.OffsetY, S.MaxD, S.Mode)
+		end
 		if st then C.LastLost = now; return st end
 		if (now - C.LastLost) < S.LockMs then return nil end
 		C.Locked = nil
 	end
+
 	local best
 	for _, o in ipairs(Players:GetPlayers()) do
-		local d = evalTarget(cam, myHRP, ctr, rad, o)
-		if d and (not best or d.Metric < best.Metric) then best = d end
+		if o ~= Player then
+			if not (S.Team and Player.Team and o.Team and o.Team == Player.Team) then
+				local d = evalEntity(cam, myHRP, ctr, rad, o.Character, o.DisplayName, true, S.Team, S.Wall, S.Pred, S.PredA, S.OffsetY, S.MaxD, S.Mode)
+				if d and (not best or d.Metric < best.Metric) then best = d end
+			end
+		end
 	end
-	C.Locked = best and best.Player or nil
+
+	if S.TargetNpc then
+		for npc in pairs(C.CachedNpcs) do
+			if npc and npc.Parent then
+				local d = evalEntity(cam, myHRP, ctr, rad, npc, "[NPC] " .. npc.Name, false, false, S.Wall, S.Pred, S.PredA, S.OffsetY, S.MaxD, S.Mode)
+				if d and (not best or d.Metric < best.Metric) then best = d end
+			else
+				C.CachedNpcs[npc] = nil
+			end
+		end
+	end
+
+	C.Locked = best and best.Key or nil
 	if best then C.LastLost = now end
 	return best
 end
@@ -389,7 +485,7 @@ local function stepAim(dt)
 	local rad = effFov(cam)
 	local td = getTarget(rad)
 	if not td then updAimVis(nil, nil, nil, rad); return end
-	updAimVis(td.ScreenPos, td.Player, td.Humanoid, rad)
+	updAimVis(td.ScreenPos, td.Label, td.Humanoid, rad)
 	if S.Trig and td.Dist2 <= math.max(S.Deadzone * 2, 16) and (os.clock() * 1000 - C.LastTrig) >= S.TrigMs then
 		C.LastTrig = os.clock() * 1000
 		pcall(function()
@@ -421,7 +517,104 @@ local function stepAim(dt)
 	end)
 end
 
--- ================= HITBOX (HEAD + BODY) =================
+local function stepSilentAim()
+	if unloaded or not S.SilentAim then
+		C.SilentTarget = nil
+		C.SilentPos = nil
+		hideSilentVis()
+		return
+	end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local myHRP = hrp()
+	local ctr = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+	local rad = math.clamp(parseNum(S.SilentFov, 180, 1, 5000), 1, 5000)
+
+	pcall(function()
+		C.SilentCircle = C.SilentCircle or mkDraw("Circle", { Thickness = 1.5, NumSides = 64, Radius = rad, Filled = false, Color = Color3.fromRGB(0, 230, 255), Transparency = 0.85, Visible = false, ZIndex = 6 })
+		if C.SilentCircle then
+			C.SilentCircle.Visible = S.SilentShowFov
+			if C.SilentCircle.Visible then
+				C.SilentCircle.Radius = rad
+				C.SilentCircle.Position = ctr
+			end
+		end
+	end)
+
+	local best
+	for _, o in ipairs(Players:GetPlayers()) do
+		if o ~= Player then
+			if not (S.Team and Player.Team and o.Team and o.Team == Player.Team) then
+				local d = evalEntity(cam, myHRP, ctr, rad, o.Character, o.DisplayName, true, S.Team, S.SilentWall, S.Pred, S.SilentPred, S.OffsetY, S.MaxD, "Screen FOV")
+				if d and (not best or d.Dist2 < best.Dist2) then best = d end
+			end
+		end
+	end
+
+	if S.SilentNpc then
+		for npc in pairs(C.CachedNpcs) do
+			if npc and npc.Parent then
+				local d = evalEntity(cam, myHRP, ctr, rad, npc, npc.Name, false, false, S.SilentWall, S.Pred, S.SilentPred, S.OffsetY, S.MaxD, "Screen FOV")
+				if d and (not best or d.Dist2 < best.Dist2) then best = d end
+			else
+				C.CachedNpcs[npc] = nil
+			end
+		end
+	end
+
+	if best then
+		C.SilentTarget = best.Part
+		C.SilentPos = best.AimPos
+	else
+		C.SilentTarget = nil
+		C.SilentPos = nil
+	end
+end
+
+if not getgenv().XStarX_SilentHooked then
+	getgenv().XStarX_SilentHooked = true
+	pcall(function()
+		if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" then return end
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if not unloaded and S.SilentAim and C.SilentTarget and C.SilentPos and (not checkcaller or not checkcaller()) then
+				local method = getnamecallmethod and getnamecallmethod() or ""
+				local args = { ... }
+				if (method == "Raycast" or method == "raycast") and self == Workspace then
+					local origin = args[1]
+					if typeof(origin) == "Vector3" then
+						args[2] = (C.SilentPos - origin).Unit * 1000
+						return oldNamecall(self, unpack(args))
+					end
+				elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") and self == Workspace then
+					local ray = args[1]
+					if typeof(ray) == "Ray" then
+						args[1] = Ray.new(ray.Origin, (C.SilentPos - ray.Origin).Unit * 1000)
+						return oldNamecall(self, unpack(args))
+					end
+				end
+			end
+			return oldNamecall(self, ...)
+		end))
+
+		local mouse = Player:GetMouse()
+		if mouse then
+			local oldIndex
+			oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, idx)
+				if not unloaded and S.SilentAim and C.SilentTarget and C.SilentPos and self == mouse and (not checkcaller or not checkcaller()) then
+					if idx == "Hit" or idx == "hit" then
+						return CFrame.new(C.SilentPos)
+					elseif idx == "Target" or idx == "target" then
+						return C.SilentTarget
+					end
+				end
+				return oldIndex(self, idx)
+			end))
+		end
+	end)
+end
+
+-- ================= HITBOX (PLAYERS + NPC) =================
 local function saveOrigPart(part)
 	if not part or not part:IsA("BasePart") or C.OrigParts[part] then return end
 	C.OrigParts[part] = {
@@ -468,31 +661,52 @@ end
 
 local function updHitbox()
 	if unloaded then return end
-	if not S.Hitbox or S.HitScale <= 1 then
+	local activePlayers = S.Hitbox and S.HitScale > 1
+	local activeNpcs = S.HitNpc and S.HitNpcScale > 1
+	if not activePlayers and not activeNpcs then
 		if next(C.OrigParts) ~= nil then
 			resetHitbox()
 		end
 		return
 	end
+
 	local useHead = (S.HitTarget == "Both" or S.HitTarget == "Head")
 	local useBody = (S.HitTarget == "Both" or S.HitTarget == "HumanoidRootPart")
-	for _, o in ipairs(Players:GetPlayers()) do
-		if o ~= Player and o.Character then
-			local c = o.Character
-			local head = c:FindFirstChild("Head")
-			local root = c:FindFirstChild("HumanoidRootPart")
-			if useHead and head then
-				expandPart(head, S.HitScale, Vector3.new(2, 1, 1))
-			elseif head and C.OrigParts[head] then
-				restorePart(head)
-			end
-			if useBody and root then
-				expandPart(root, S.HitScale, Vector3.new(2, 2, 1))
-			elseif root and C.OrigParts[root] then
-				restorePart(root)
+
+	if activePlayers then
+		for _, o in ipairs(Players:GetPlayers()) do
+			if o ~= Player and o.Character then
+				if S.Team and Player.Team and o.Team and o.Team == Player.Team then continue end
+				local c = o.Character
+				local head = c:FindFirstChild("Head")
+				local root = c:FindFirstChild("HumanoidRootPart")
+				if useHead and head then
+					expandPart(head, S.HitScale, Vector3.new(2, 1, 1))
+				elseif head and C.OrigParts[head] then
+					restorePart(head)
+				end
+				if useBody and root then
+					expandPart(root, S.HitScale, Vector3.new(2, 2, 1))
+				elseif root and C.OrigParts[root] then
+					restorePart(root)
+				end
 			end
 		end
 	end
+
+	if activeNpcs then
+		for npc in pairs(C.CachedNpcs) do
+			if npc and npc.Parent then
+				local root = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head")
+				if root then
+					expandPart(root, S.HitNpcScale, Vector3.new(2, 2, 1))
+				end
+			else
+				C.CachedNpcs[npc] = nil
+			end
+		end
+	end
+
 	for part in pairs(C.OrigParts) do
 		if not part or not part.Parent then
 			C.OrigParts[part] = nil
@@ -500,11 +714,11 @@ local function updHitbox()
 	end
 end
 
--- ================= ESP =================
+-- ================= ESP (PLAYERS + NPC) =================
 local ESP_KEYS = { "Box", "Outline", "Fill", "Name", "HealthBG", "HealthBar", "HealthText", "DistanceText", "Tracer" }
 
-local function mkEspObj()
-	local w = Color3.new(1, 1, 1)
+local function mkEspObj(isNpc)
+	local w = isNpc and Color3.fromRGB(255, 140, 80) or Color3.new(1, 1, 1)
 	local b = Color3.new(0, 0, 0)
 	return {
 		Box = mkDraw("Square", { Thickness = 1, Filled = false, Color = w, Visible = false, ZIndex = 5 }),
@@ -538,18 +752,63 @@ end
 
 local function hideAllEsp()
 	for _, o in pairs(C.Esp) do hideEsp(o) end
+	for _, o in pairs(C.EspNpcs) do hideEsp(o) end
 end
 
 local function clearAllEsp()
-	for p, o in pairs(C.Esp) do
-		delEsp(o)
-		C.Esp[p] = nil
+	for p, o in pairs(C.Esp) do delEsp(o); C.Esp[p] = nil end
+	for m, o in pairs(C.EspNpcs) do delEsp(o); C.EspNpcs[m] = nil end
+end
+
+local function renderEspEntity(cam, myHRP, tanHalf, storeMap, key, model, displayName, maxDist, isNpc)
+	local r = model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head"))
+	local h = model and model:FindFirstChildOfClass("Humanoid")
+	if not r or not h or h.Health <= 0 then
+		if storeMap[key] and storeMap[key].Ok then hideEsp(storeMap[key]) end
+		return false
 	end
+	if not storeMap[key] or not storeMap[key].Ok then
+		storeMap[key] = mkEspObj(isNpc)
+	end
+	local obj = storeMap[key]
+	local pos, onScreen = cam:WorldToViewportPoint(r.Position)
+	local dist = myHRP and (myHRP.Position - r.Position).Magnitude or 0
+	if not onScreen or pos.Z <= 0 or dist > maxDist then
+		hideEsp(obj)
+		return true
+	end
+	local sf = 1 / (pos.Z * tanHalf * 2)
+	local w = math.clamp(4 * sf * 600, 20, 400)
+	local hh = math.clamp(6 * sf * 600, 30, 600)
+	local x, y = pos.X - w / 2, pos.Y - hh / 2
+	if obj.Box then obj.Box.Size, obj.Box.Position, obj.Box.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox end
+	if obj.Outline then obj.Outline.Size, obj.Outline.Position, obj.Outline.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox and S.EspOut end
+	if obj.Fill then obj.Fill.Size, obj.Fill.Position, obj.Fill.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspFill end
+	if obj.Name then obj.Name.Position, obj.Name.Text, obj.Name.Visible = Vector2.new(pos.X, y - 14), displayName, S.EspName end
+
+	local pct = math.clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
+	local bx = x - 5
+	if obj.HealthBG then obj.HealthBG.Size, obj.HealthBG.Position, obj.HealthBG.Visible = Vector2.new(2, hh), Vector2.new(bx, y), S.EspHp end
+	if obj.HealthBar then
+		obj.HealthBar.Size = Vector2.new(2, hh * pct)
+		obj.HealthBar.Position = Vector2.new(bx, y + hh * (1 - pct))
+		obj.HealthBar.Color = Color3.fromHSV(pct * 0.33, 1, 1)
+		obj.HealthBar.Visible = S.EspHp
+	end
+	if obj.HealthText then obj.HealthText.Position, obj.HealthText.Text, obj.HealthText.Visible = Vector2.new(bx - 32, y + hh - 14), tostring(math.floor(h.Health)), S.EspHp end
+	if obj.DistanceText then obj.DistanceText.Position, obj.DistanceText.Text, obj.DistanceText.Visible = Vector2.new(pos.X, y + hh + 2), tostring(math.floor(dist)) .. " studs", S.EspDist end
+	if obj.Tracer then
+		obj.Tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+		obj.Tracer.To = Vector2.new(pos.X, y + hh / 2)
+		obj.Tracer.Visible = S.EspTrace
+	end
+	return true
 end
 
 local function updEsp()
 	if unloaded or not drawOk() then
 		S.Esp = false
+		S.EspNpc = false
 		return
 	end
 	local cam = workspace.CurrentCamera
@@ -557,68 +816,44 @@ local function updEsp()
 	local myHRP = hrp()
 	local fov = cam.FieldOfView > 0 and cam.FieldOfView or 70
 	local tanHalf = math.tan(math.rad(fov * 0.5))
-	local seen = {}
+	local seenP = {}
+	local seenN = {}
 
-	for _, o in ipairs(Players:GetPlayers()) do
-		if o ~= Player and o.Character then
-			local r = o.Character:FindFirstChild("HumanoidRootPart")
-			local h = o.Character:FindFirstChildOfClass("Humanoid")
-			if r and h and h.Health > 0 then
-				seen[o] = true
-				if not C.Esp[o] or not C.Esp[o].Ok then
-					C.Esp[o] = mkEspObj()
+	if S.Esp then
+		for _, o in ipairs(Players:GetPlayers()) do
+			if o ~= Player and o.Character then
+				if renderEspEntity(cam, myHRP, tanHalf, C.Esp, o, o.Character, o.DisplayName, S.EspMax, false) then
+					seenP[o] = true
 				end
-				local obj = C.Esp[o]
-				local pos, onScreen = cam:WorldToViewportPoint(r.Position)
-				local dist = myHRP and (myHRP.Position - r.Position).Magnitude or 0
-				if not onScreen or pos.Z <= 0 or dist > S.EspMax then
-					hideEsp(obj)
-				else
-					local sf = 1 / (pos.Z * tanHalf * 2)
-					local w = math.clamp(4 * sf * 600, 20, 400)
-					local hh = math.clamp(6 * sf * 600, 30, 600)
-					local x, y = pos.X - w / 2, pos.Y - hh / 2
-					if obj.Box then obj.Box.Size, obj.Box.Position, obj.Box.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox end
-					if obj.Outline then obj.Outline.Size, obj.Outline.Position, obj.Outline.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspBox and S.EspOut end
-					if obj.Fill then obj.Fill.Size, obj.Fill.Position, obj.Fill.Visible = Vector2.new(w, hh), Vector2.new(x, y), S.EspFill end
-					if obj.Name then obj.Name.Position, obj.Name.Text, obj.Name.Visible = Vector2.new(pos.X, y - 14), o.DisplayName, S.EspName end
+			end
+		end
+	end
 
-					local pct = math.clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
-					local bx = x - 5
-					if obj.HealthBG then obj.HealthBG.Size, obj.HealthBG.Position, obj.HealthBG.Visible = Vector2.new(2, hh), Vector2.new(bx, y), S.EspHp end
-					if obj.HealthBar then
-						obj.HealthBar.Size = Vector2.new(2, hh * pct)
-						obj.HealthBar.Position = Vector2.new(bx, y + hh * (1 - pct))
-						obj.HealthBar.Color = Color3.fromHSV(pct * 0.33, 1, 1)
-						obj.HealthBar.Visible = S.EspHp
-					end
-					if obj.HealthText then obj.HealthText.Position, obj.HealthText.Text, obj.HealthText.Visible = Vector2.new(bx - 32, y + hh - 14), tostring(math.floor(h.Health)), S.EspHp end
-					if obj.DistanceText then obj.DistanceText.Position, obj.DistanceText.Text, obj.DistanceText.Visible = Vector2.new(pos.X, y + hh + 2), tostring(math.floor(dist)) .. " studs", S.EspDist end
-					if obj.Tracer then
-						obj.Tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
-						obj.Tracer.To = Vector2.new(pos.X, y + hh / 2)
-						obj.Tracer.Visible = S.EspTrace
-					end
+	if S.EspNpc then
+		for npc in pairs(C.CachedNpcs) do
+			if npc and npc.Parent then
+				if renderEspEntity(cam, myHRP, tanHalf, C.EspNpcs, npc, npc, "[NPC] " .. npc.Name, S.EspNpcMax, true) then
+					seenN[npc] = true
 				end
-			elseif C.Esp[o] and C.Esp[o].Ok then
-				hideEsp(C.Esp[o])
+			else
+				C.CachedNpcs[npc] = nil
 			end
 		end
 	end
 
 	for p, obj in pairs(C.Esp) do
-		if not seen[p] then
-			delEsp(obj)
-			C.Esp[p] = nil
-		end
+		if not seenP[p] then delEsp(obj); C.Esp[p] = nil end
+	end
+	for m, obj in pairs(C.EspNpcs) do
+		if not seenN[m] then delEsp(obj); C.EspNpcs[m] = nil end
 	end
 end
 
 local function refEsp()
-	if not unloaded and S.Esp then updEsp() end
+	if not unloaded and (S.Esp or S.EspNpc) then updEsp() end
 end
 
--- ================= MOVEMENT TECH =================
+-- ================= MOVEMENT, SAFE MODE, AUTO DROP & TP =================
 local function doFling()
 	if unloaded then return end
 	local r = hrp()
@@ -664,7 +899,8 @@ local function restoreNoClip()
 end
 
 local function stepNoClip()
-	if unloaded or not S.NoClip then
+	local needsNoClip = S.NoClip or S.TpPlayer or S.TpNpc or C.IsFleeing or C.IsDropping
+	if unloaded or not needsNoClip then
 		if next(C.NoClipOrig) ~= nil then restoreNoClip() end
 		return
 	end
@@ -742,6 +978,116 @@ local function cleanFloat()
 	S.FltU, S.FltD = false, false
 end
 
+local function stepSafeAndDrop(dt)
+	local h, r = hum(), hrp()
+	if not h or not r or h.Health <= 0 then
+		C.IsFleeing = false
+		C.IsDropping = false
+		return
+	end
+
+	if S.SafeMode then
+		local pct = h.Health / math.max(h.MaxHealth, 1)
+		if pct <= S.SafeHpPct and not C.IsFleeing then
+			C.IsFleeing = true
+		elseif pct >= S.SafeRisePct and C.IsFleeing then
+			C.IsFleeing = false
+		end
+		if C.IsFleeing then
+			r.CFrame = r.CFrame + Vector3.new(0, S.SafeSpd * dt, 0)
+			return
+		end
+	else
+		C.IsFleeing = false
+	end
+
+	if S.AutoDrop and not S.SafeMode then
+		if r.Position.Y > S.DropHeight and not C.IsDropping then
+			C.IsDropping = true
+		end
+		if C.IsDropping then
+			r.CFrame = r.CFrame - Vector3.new(0, S.DropSpd * dt, 0)
+			if r.Position.Y <= 150 then
+				r.CFrame = CFrame.new(r.Position.X, 150, r.Position.Z)
+				C.IsDropping = false
+			end
+		end
+	else
+		C.IsDropping = false
+	end
+end
+
+local function findTpTarget()
+	local r = hrp()
+	if not r then return nil end
+	local bestPart = nil
+	local bestDist = math.huge
+
+	if S.TpPlayer then
+		if S.SelectedPlayer and S.SelectedPlayer ~= "" then
+			local targetPlr = Players:FindFirstChild(S.SelectedPlayer)
+			if targetPlr and targetPlr ~= Player and targetPlr.Character then
+				if S.Team and Player.Team and targetPlr.Team and targetPlr.Team == Player.Team then return nil end
+				local th = targetPlr.Character:FindFirstChildOfClass("Humanoid")
+				local tr = targetPlr.Character:FindFirstChild("HumanoidRootPart")
+				if th and th.Health > 0 and tr then return tr end
+			end
+		else
+			for _, o in ipairs(Players:GetPlayers()) do
+				if o ~= Player and o.Character then
+					if S.Team and Player.Team and o.Team and o.Team == Player.Team then continue end
+					local th = o.Character:FindFirstChildOfClass("Humanoid")
+					local tr = o.Character:FindFirstChild("HumanoidRootPart")
+					if th and th.Health > 0 and tr then
+						local d = (tr.Position - r.Position).Magnitude
+						if d < bestDist then bestDist = d; bestPart = tr end
+					end
+				end
+			end
+		end
+	elseif S.TpNpc then
+		for npc in pairs(C.CachedNpcs) do
+			if npc and npc.Parent then
+				if S.SelectedNpc and S.SelectedNpc ~= "" and npc.Name ~= S.SelectedNpc then continue end
+				local nh = npc:FindFirstChildOfClass("Humanoid")
+				local nr = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head")
+				if nh and nh.Health > 0 and nr then
+					local d = (nr.Position - r.Position).Magnitude
+					if d < bestDist then bestDist = d; bestPart = nr end
+				end
+			else
+				C.CachedNpcs[npc] = nil
+			end
+		end
+	end
+
+	return bestPart
+end
+
+local function stepTp(dt)
+	if unloaded or C.IsFleeing or C.IsDropping or (not S.TpPlayer and not S.TpNpc) then
+		C.TpTargetPart = nil
+		return
+	end
+	local r = hrp()
+	local h = hum()
+	if not r or not h or h.Health <= 0 then return end
+
+	local targetPart = findTpTarget()
+	C.TpTargetPart = targetPart
+	if not targetPart then return end
+
+	local dest = targetPart.Position + Vector3.new(0, S.TpHeight, 0)
+	local delta = dest - r.Position
+	local dist = delta.Magnitude
+	if dist <= 1.5 then
+		r.CFrame = CFrame.new(dest)
+	else
+		local step = math.min(dist, S.TpSpd * dt)
+		r.CFrame = CFrame.new(r.Position + delta.Unit * step)
+	end
+end
+
 track(Player.Idled:Connect(function()
 	if unloaded or not S.AntiAfk then return end
 	pcall(function()
@@ -755,6 +1101,8 @@ track(Player.CharacterAdded:Connect(function(newChar)
 	C.LastJumpHum = nil
 	C.OrigJumpPower = nil
 	C.OrigUseJumpPower = nil
+	C.IsFleeing = false
+	C.IsDropping = false
 	table.clear(C.NoClipOrig)
 	local h = newChar:WaitForChild("Humanoid", 5)
 	if h and not unloaded then
@@ -776,6 +1124,92 @@ track(Players.PlayerRemoving:Connect(function(plr)
 		end
 	end
 end))
+
+-- ================= FLOATING QUICK TOGGLE =================
+local UI = {}
+local syncingUi = false
+local syncUiToState = function() end
+local notifyMsg = function() end
+local setElemValue = function() end
+
+local function destroyFloatGui()
+	if C.FloatGui then
+		pcall(function() C.FloatGui:Destroy() end)
+		C.FloatGui = nil
+	end
+end
+
+local function buildFloatGui()
+	destroyFloatGui()
+	if unloaded or not S.ShowFloatBtn then return end
+	pcall(function()
+		local parent = CoreGui
+		if type(gethui) == "function" then
+			parent = gethui() or CoreGui
+		end
+		local sg = Instance.new("ScreenGui")
+		sg.Name = "XStarXHub_FloatGui"
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 99998
+		sg.Parent = parent
+		C.FloatGui = sg
+
+		local btn = Instance.new("TextButton")
+		btn.Name = "SilentAimFloat"
+		btn.Size = UDim2.fromOffset(112, 34)
+		btn.Position = UDim2.new(0.5, -56, 0.08, 0)
+		btn.BackgroundColor3 = S.SilentAim and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
+		btn.TextColor3 = Color3.new(1, 1, 1)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.Text = "SilentAim: " .. (S.SilentAim and "ON" or "OFF")
+		btn.Parent = sg
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+		local dragging, dragStart, startPos = false, nil, nil
+		btn.InputBegan:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = inp.Position
+				startPos = btn.Position
+			end
+		end)
+		btn.InputChanged:Connect(function(inp)
+			if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+				local delta = inp.Position - dragStart
+				btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			end
+		end)
+		UIS.InputEnded:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+
+		btn.MouseButton1Click:Connect(function()
+			if unloaded then return end
+			S.SilentAim = not S.SilentAim
+			btn.Text = "SilentAim: " .. (S.SilentAim and "ON" or "OFF")
+			btn.BackgroundColor3 = S.SilentAim and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
+			if not S.SilentAim then hideSilentVis() end
+			if UI.silent_toggle then
+				syncingUi = true
+				setElemValue(UI.silent_toggle, S.SilentAim)
+				syncingUi = false
+			end
+		end)
+	end)
+end
+
+local function refreshFloatVisual()
+	if not C.FloatGui then return end
+	local btn = C.FloatGui:FindFirstChild("SilentAimFloat")
+	if btn and btn:IsA("TextButton") then
+		btn.Text = "SilentAim: " .. (S.SilentAim and "ON" or "OFF")
+		btn.BackgroundColor3 = S.SilentAim and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
+	end
+end
 
 -- ================= MULTI-CONFIG & AUTO LOAD =================
 local CFG_DIR = "XStarXHub_Configs"
@@ -820,15 +1254,24 @@ local function serializeState()
 		FovFill = S.FovFill, FovR = S.FovR, Smooth = S.Smooth,
 		FovColR = col.R, FovColG = col.G, FovColB = col.B,
 		ShowLine = S.ShowLine, ShowBox = S.ShowBox, ShowInfo = S.ShowInfo, Trig = S.Trig, TrigMs = S.TrigMs,
+		TargetNpc = S.TargetNpc,
+		SilentAim = S.SilentAim, SilentNpc = S.SilentNpc, SilentWall = S.SilentWall,
+		SilentPred = S.SilentPred, SilentFov = S.SilentFov, SilentShowFov = S.SilentShowFov,
 		Hitbox = S.Hitbox, HitScale = S.HitScale, HitTarget = S.HitTarget,
+		HitNpc = S.HitNpc, HitNpcScale = S.HitNpcScale,
 		Esp = S.Esp, EspBox = S.EspBox, EspFill = S.EspFill, EspOut = S.EspOut,
 		EspTrace = S.EspTrace, EspName = S.EspName, EspHp = S.EspHp, EspDist = S.EspDist,
-		EspMax = S.EspMax,
+		EspMax = S.EspMax, EspNpc = S.EspNpc, EspNpcMax = S.EspNpcMax,
 		JumpPower = S.JumpPower,
 		InfJ = S.InfJ, NoClip = S.NoClip, Fly = S.Fly, FlySpd = S.FlySpd, AntiAfk = S.AntiAfk,
 		Tech = S.Tech, TechKey = S.TechKey.Name,
 		FlingX = S.FlingVec.X, FlingY = S.FlingVec.Y, FlingZ = S.FlingVec.Z,
 		Cf = S.Cf, CfSpd = S.CfSpd, Float = S.Float, FltSpd = S.FltSpd,
+		SafeMode = S.SafeMode, SafeHpPct = S.SafeHpPct, SafeRisePct = S.SafeRisePct, SafeSpd = S.SafeSpd,
+		AutoDrop = S.AutoDrop, DropHeight = S.DropHeight, DropSpd = S.DropSpd,
+		TpPlayer = S.TpPlayer, TpNpc = S.TpNpc, TpHeight = S.TpHeight, TpSpd = S.TpSpd,
+		SelectedPlayer = S.SelectedPlayer, SelectedNpc = S.SelectedNpc,
+		ShowFloatBtn = S.ShowFloatBtn,
 		AutoUiScale = S.AutoUiScale, UiScaleMult = S.UiScaleMult,
 	}
 end
@@ -946,12 +1389,7 @@ local function readConfigTable(name)
 	return nil, clean
 end
 
-local UI = {}
-local syncingUi = false
-local syncUiToState = function() end
-local notifyMsg = function() end
-
-local function setElemValue(elem, val)
+setElemValue = function(elem, val)
 	if not elem then return end
 	pcall(function()
 		if type(elem.Set) == "function" then
@@ -996,10 +1434,20 @@ local function applyConfigData(tbl)
 	if type(tbl.ShowInfo) == "boolean" then S.ShowInfo = tbl.ShowInfo end
 	if type(tbl.Trig) == "boolean" then S.Trig = tbl.Trig end
 	S.TrigMs = parseNum(tbl.TrigMs, S.TrigMs, 0)
+	if type(tbl.TargetNpc) == "boolean" then S.TargetNpc = tbl.TargetNpc end
+
+	if type(tbl.SilentAim) == "boolean" then S.SilentAim = tbl.SilentAim end
+	if type(tbl.SilentNpc) == "boolean" then S.SilentNpc = tbl.SilentNpc end
+	if type(tbl.SilentWall) == "boolean" then S.SilentWall = tbl.SilentWall end
+	S.SilentPred = parseNum(tbl.SilentPred, S.SilentPred, 0)
+	S.SilentFov = parseNum(tbl.SilentFov, S.SilentFov, 1, 5000)
+	if type(tbl.SilentShowFov) == "boolean" then S.SilentShowFov = tbl.SilentShowFov end
 
 	if type(tbl.Hitbox) == "boolean" then S.Hitbox = tbl.Hitbox end
 	S.HitScale = parseNum(tbl.HitScale, S.HitScale, 0.1)
 	if type(tbl.HitTarget) == "string" then S.HitTarget = tbl.HitTarget end
+	if type(tbl.HitNpc) == "boolean" then S.HitNpc = tbl.HitNpc end
+	S.HitNpcScale = parseNum(tbl.HitNpcScale, S.HitNpcScale, 0.1)
 
 	if type(tbl.Esp) == "boolean" then S.Esp = tbl.Esp end
 	if type(tbl.EspBox) == "boolean" then S.EspBox = tbl.EspBox end
@@ -1010,6 +1458,8 @@ local function applyConfigData(tbl)
 	if type(tbl.EspHp) == "boolean" then S.EspHp = tbl.EspHp end
 	if type(tbl.EspDist) == "boolean" then S.EspDist = tbl.EspDist end
 	S.EspMax = parseNum(tbl.EspMax, S.EspMax, 0.1)
+	if type(tbl.EspNpc) == "boolean" then S.EspNpc = tbl.EspNpc end
+	S.EspNpcMax = parseNum(tbl.EspNpcMax, S.EspNpcMax, 0.1)
 
 	S.JumpPower = parseNum(tbl.JumpPower, S.JumpPower, 0)
 	if type(tbl.InfJ) == "boolean" then S.InfJ = tbl.InfJ end
@@ -1031,16 +1481,34 @@ local function applyConfigData(tbl)
 	if type(tbl.Float) == "boolean" then S.Float = tbl.Float end
 	S.FltSpd = parseNum(tbl.FltSpd, S.FltSpd, 0)
 
+	if type(tbl.SafeMode) == "boolean" then S.SafeMode = tbl.SafeMode end
+	S.SafeHpPct = parseNum(tbl.SafeHpPct, S.SafeHpPct, 0.05, 0.95)
+	S.SafeRisePct = parseNum(tbl.SafeRisePct, S.SafeRisePct, 0.1, 1.0)
+	S.SafeSpd = parseNum(tbl.SafeSpd, S.SafeSpd, 10)
+	if type(tbl.AutoDrop) == "boolean" then S.AutoDrop = tbl.AutoDrop end
+	S.DropHeight = parseNum(tbl.DropHeight, S.DropHeight, 100)
+	S.DropSpd = parseNum(tbl.DropSpd, S.DropSpd, 100)
+
+	if type(tbl.TpPlayer) == "boolean" then S.TpPlayer = tbl.TpPlayer end
+	if type(tbl.TpNpc) == "boolean" then S.TpNpc = tbl.TpNpc end
+	S.TpHeight = parseNum(tbl.TpHeight, S.TpHeight)
+	S.TpSpd = parseNum(tbl.TpSpd, S.TpSpd, 10)
+	if type(tbl.SelectedPlayer) == "string" then S.SelectedPlayer = tbl.SelectedPlayer end
+	if type(tbl.SelectedNpc) == "string" then S.SelectedNpc = tbl.SelectedNpc end
+
+	if type(tbl.ShowFloatBtn) == "boolean" then S.ShowFloatBtn = tbl.ShowFloatBtn end
 	if type(tbl.AutoUiScale) == "boolean" then S.AutoUiScale = tbl.AutoUiScale end
 	S.UiScaleMult = parseNum(tbl.UiScaleMult, S.UiScaleMult, 0.1)
 
 	if not S.Aim then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
-	if not S.Hitbox then resetHitbox() else updHitbox() end
-	if not S.Esp then hideAllEsp() else updEsp() end
-	if not S.NoClip then restoreNoClip() end
+	if not S.SilentAim then C.SilentTarget = nil; C.SilentPos = nil; hideSilentVis() end
+	if not S.Hitbox and not S.HitNpc then resetHitbox() else updHitbox() end
+	if not S.Esp and not S.EspNpc then hideAllEsp() else updEsp() end
+	if not S.NoClip and not S.TpPlayer and not S.TpNpc then restoreNoClip() end
 	if not S.Fly then cleanFly() end
 	if not S.Float then cleanFloat() end
 	stepJumpPower()
+	buildFloatGui()
 	applyAutoUiScale(true)
 
 	syncUiToState()
@@ -1097,8 +1565,11 @@ local function unloadHub()
 	S.Aim = false
 	S.Hold = false
 	S.Holding = false
+	S.SilentAim = false
 	S.Hitbox = false
+	S.HitNpc = false
 	S.Esp = false
+	S.EspNpc = false
 	S.InfJ = false
 	S.NoClip = false
 	S.Fly = false
@@ -1106,8 +1577,14 @@ local function unloadHub()
 	S.Tech = false
 	S.Cf = false
 	S.Float = false
+	S.SafeMode = false
+	S.AutoDrop = false
+	S.TpPlayer = false
+	S.TpNpc = false
 	S.AutoLoad = false
 	C.Locked = nil
+	C.SilentTarget = nil
+	C.SilentPos = nil
 
 	for i = #conns, 1, -1 do
 		local c = conns[i]
@@ -1122,6 +1599,7 @@ local function unloadHub()
 	resetHitbox()
 	destroyAimVis()
 	clearAllEsp()
+	destroyFloatGui()
 	clearUiScales()
 
 	pcall(function()
@@ -1190,9 +1668,12 @@ track(RunService.RenderStepped:Connect(function(dt)
 	pcall(function()
 		applyAutoUiScale(false)
 		stepJumpPower()
+		stepSafeAndDrop(dt)
+		stepTp(dt)
 		if S.Aim then stepAim(dt) else hideAimVis() end
+		if S.SilentAim then stepSilentAim() else hideSilentVis() end
 		updHitbox()
-		if S.Esp then updEsp() end
+		if S.Esp or S.EspNpc then updEsp() else hideAllEsp() end
 		stepNoClip()
 		stepFly()
 		if S.Cf then
@@ -1231,6 +1712,7 @@ S.ConfigNameInput = S.SelectedConfig
 local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
 local MovementTab = Window:Tab({ Title = "Movement Tech", Icon = "zap" })
+local TeleportTab = Window:Tab({ Title = "Teleport & Safety", Icon = "navigation" })
 local ScriptsTab = Window:Tab({ Title = "Scripts", Icon = "code" })
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "settings" })
 
@@ -1239,6 +1721,10 @@ CombatTab:Section({ Title = "Aimbot" })
 UI.aim_toggle = CombatTab:Toggle({ Title = "Enable Aimbot", Value = S.Aim, Callback = function(v)
 	if unloaded or syncingUi then return end
 	S.Aim = v; if not v then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
+end })
+UI.aim_npc = CombatTab:Toggle({ Title = "Aimbot Target NPCs", Value = S.TargetNpc, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.TargetNpc = v; C.Locked = nil
 end })
 UI.aim_hold = CombatTab:Toggle({ Title = "Aimbot Hold Mode (Q)", Value = S.Hold, Callback = function(v)
 	if unloaded or syncingUi then return end
@@ -1271,7 +1757,7 @@ UI.aim_team = CombatTab:Toggle({
 	Callback = function(v)
 		if unloaded or syncingUi then return end
 		S.Team = v
-		if v and C.Locked and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team then
+		if v and C.Locked and typeof(C.Locked) == "Instance" and C.Locked:IsA("Player") and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team then
 			C.Locked = nil
 		end
 	end,
@@ -1299,6 +1785,42 @@ UI.aim_line_vis = CombatTab:Toggle({ Title = "Show Target Line", Value = S.ShowL
 	S.ShowLine = v; if not v and C.Line then C.Line.Visible = false end
 end })
 
+-- Silent Aim controls
+CombatTab:Section({ Title = "Silent Aim" })
+UI.silent_toggle = CombatTab:Toggle({ Title = "Enable Silent Aim", Value = S.SilentAim, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.SilentAim = v
+	if not v then C.SilentTarget = nil; C.SilentPos = nil; hideSilentVis() end
+	refreshFloatVisual()
+end })
+UI.silent_npc = CombatTab:Toggle({ Title = "Silent Aim Target NPCs", Value = S.SilentNpc, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.SilentNpc = v
+end })
+UI.silent_wall = CombatTab:Toggle({ Title = "Silent Aim Wall Check", Value = S.SilentWall, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.SilentWall = v
+end })
+UI.silent_fov = CombatTab:Input({
+	Title = "Silent Aim FOV Radius", Value = tostring(S.SilentFov), Placeholder = "e.g. 180",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SilentFov = parseNum(v, S.SilentFov, 1, 5000)
+	end,
+})
+UI.silent_pred = CombatTab:Input({
+	Title = "Silent Aim Prediction", Value = tostring(S.SilentPred), Placeholder = "e.g. 0.12",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SilentPred = parseNum(v, S.SilentPred, 0)
+	end,
+})
+UI.silent_fov_vis = CombatTab:Toggle({ Title = "Show Silent Aim FOV", Value = S.SilentShowFov, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.SilentShowFov = v
+	if not v then hideSilentVis() end
+end })
+
 -- Hitbox controls
 CombatTab:Section({ Title = "Hitbox Expander" })
 UI.hitbox_parts = CombatTab:Dropdown({ Title = "Hitbox Parts", Values = { "Both", "Head", "HumanoidRootPart" }, Value = S.HitTarget, Callback = function(o)
@@ -1319,12 +1841,29 @@ UI.hitbox_toggle = CombatTab:Toggle({ Title = "Enable Hitbox", Value = S.Hitbox,
 	S.Hitbox = v
 	updHitbox()
 end })
+UI.hitbox_npc_toggle = CombatTab:Toggle({ Title = "Enable NPC Hitbox", Value = S.HitNpc, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.HitNpc = v
+	updHitbox()
+end })
+UI.hitbox_npc_scale = CombatTab:Input({
+	Title = "NPC Hitbox Size (x)", Value = tostring(S.HitNpcScale), Placeholder = "e.g. 6 or 15",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.HitNpcScale = parseNum(v, S.HitNpcScale, 0.1)
+		updHitbox()
+	end,
+})
 
 -- ESP controls
 VisualsTab:Section({ Title = "ESP" })
 UI.esp_toggle = VisualsTab:Toggle({ Title = "Enable ESP", Value = S.Esp, Callback = function(v)
 	if unloaded or syncingUi then return end
-	S.Esp = v; if v then updEsp() else hideAllEsp() end
+	S.Esp = v; if v or S.EspNpc then updEsp() else hideAllEsp() end
+end })
+UI.esp_npc_toggle = VisualsTab:Toggle({ Title = "Enable NPC ESP", Value = S.EspNpc, Callback = function(v)
+	if unloaded or syncingUi then return end
+	S.EspNpc = v; if v or S.Esp then updEsp() else hideAllEsp() end
 end })
 UI.esp_box = VisualsTab:Toggle({ Title = "Boxes", Value = S.EspBox, Callback = function(v) if not unloaded and not syncingUi then S.EspBox = v; refEsp() end end })
 UI.esp_outline = VisualsTab:Toggle({ Title = "Box Outline", Value = S.EspOut, Callback = function(v) if not unloaded and not syncingUi then S.EspOut = v; refEsp() end end })
@@ -1338,6 +1877,13 @@ UI.esp_max_distance = VisualsTab:Input({
 	Callback = function(v)
 		if unloaded or syncingUi then return end
 		S.EspMax = parseNum(v, S.EspMax, 0.1); refEsp()
+	end,
+})
+UI.esp_npc_max = VisualsTab:Input({
+	Title = "NPC Max Distance (studs)", Value = tostring(S.EspNpcMax), Placeholder = "e.g. 1000",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.EspNpcMax = parseNum(v, S.EspNpcMax, 0.1); refEsp()
 	end,
 })
 
@@ -1427,10 +1973,138 @@ UI.ultimate_keybind = MovementTab:Keybind({
 	end,
 })
 
+-- Teleport & Safety Tab
+TeleportTab:Section({ Title = "Safe Mode & Auto Drop" })
+UI.safe_mode = TeleportTab:Toggle({
+	Title = "Safe Mode (Fly up on low HP)", Value = S.SafeMode,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SafeMode = v
+		if not v then C.IsFleeing = false end
+	end,
+})
+UI.safe_hp = TeleportTab:Input({
+	Title = "Safe Mode HP Trigger (0.05 - 0.95)", Value = tostring(S.SafeHpPct), Placeholder = "e.g. 0.35",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SafeHpPct = parseNum(v, S.SafeHpPct, 0.05, 0.95)
+	end,
+})
+UI.safe_spd = TeleportTab:Input({
+	Title = "Safe Mode Ascend Speed", Value = tostring(S.SafeSpd), Placeholder = "e.g. 250",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SafeSpd = parseNum(v, S.SafeSpd, 10)
+	end,
+})
+UI.auto_drop = TeleportTab:Toggle({
+	Title = "Auto Drop (When too high)", Value = S.AutoDrop,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.AutoDrop = v
+		if not v then C.IsDropping = false end
+	end,
+})
+UI.drop_height = TeleportTab:Input({
+	Title = "Auto Drop Height Threshold (Y)", Value = tostring(S.DropHeight), Placeholder = "e.g. 40000",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.DropHeight = parseNum(v, S.DropHeight, 100)
+	end,
+})
+
+TeleportTab:Section({ Title = "Follow / Teleport Target" })
+UI.tp_player_toggle = TeleportTab:Toggle({
+	Title = "TP / Follow Player", Value = S.TpPlayer,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.TpPlayer = v
+		if v and S.TpNpc then
+			S.TpNpc = false
+			setElemValue(UI.tp_npc_toggle, false)
+		end
+	end,
+})
+UI.tp_player_name = TeleportTab:Input({
+	Title = "Target Player Name (blank = nearest)", Value = S.SelectedPlayer, Placeholder = "Username or leave empty",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SelectedPlayer = tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	end,
+})
+UI.tp_npc_toggle = TeleportTab:Toggle({
+	Title = "TP / Follow NPC", Value = S.TpNpc,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.TpNpc = v
+		if v and S.TpPlayer then
+			S.TpPlayer = false
+			setElemValue(UI.tp_player_toggle, false)
+		end
+	end,
+})
+UI.tp_npc_name = TeleportTab:Input({
+	Title = "Target NPC Name (blank = nearest)", Value = S.SelectedNpc, Placeholder = "NPC model name or leave empty",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.SelectedNpc = tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	end,
+})
+UI.tp_height = TeleportTab:Input({
+	Title = "TP Height Offset (Y)", Value = tostring(S.TpHeight), Placeholder = "e.g. 12",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.TpHeight = parseNum(v, S.TpHeight)
+	end,
+})
+UI.tp_speed = TeleportTab:Input({
+	Title = "TP Move Speed", Value = tostring(S.TpSpd), Placeholder = "e.g. 250",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.TpSpd = parseNum(v, S.TpSpd, 10)
+	end,
+})
+TeleportTab:Button({
+	Title = "Rescan NPCs",
+	Callback = function()
+		if unloaded then return end
+		scanNpcs()
+		local count = 0
+		for _ in pairs(C.CachedNpcs) do count += 1 end
+		notifyMsg("NPC Scan", "Cached " .. tostring(count) .. " NPCs.", 2.5)
+	end,
+})
+
 -- Scripts Tab
 ScriptsTab:Section({ Title = "External Scripts" })
 
+local function runRemoteUrl(title, url)
+	if unloaded then return end
+	task.spawn(function()
+		local okFetch, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if not okFetch or type(body) ~= "string" or body == "" then
+			notifyMsg(title, "Failed to fetch script.", 3)
+			return
+		end
+		local fn, loadErr = loadstring(body)
+		if not fn then
+			notifyMsg(title, tostring(loadErr), 3.5)
+			return
+		end
+		local okRun, runErr = pcall(fn)
+		if okRun then
+			notifyMsg(title, "Executed successfully.", 2)
+		else
+			notifyMsg(title, tostring(runErr), 3.5)
+		end
+	end)
+end
+
 local EXTERNAL_SCRIPTS = {
+	{ Title = "Fix Lag", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Fix%20Lag(Auto%20Update)" },
+	{ Title = "Aris Hub Fix Lag", Url = "https://vxezestudio.online/api/scripts/script_08os3FKhJ9BAg/stream/init" },
 	{ Title = "Auto Click", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click" },
 	{ Title = "Avatar Copier and Studio", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts" },
 	{ Title = "Bundles and Emote(7d7y Hub)", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script" },
@@ -1444,33 +2118,98 @@ for _, item in ipairs(EXTERNAL_SCRIPTS) do
 	ScriptsTab:Button({
 		Title = item.Title,
 		Callback = function()
-			if unloaded then return end
-			task.spawn(function()
-				local okFetch, body = pcall(function()
-					return game:HttpGet(item.Url)
-				end)
-				if not okFetch or type(body) ~= "string" or body == "" then
-					notifyMsg(item.Title, "Failed to fetch script.", 3)
-					return
-				end
-				local fn, loadErr = loadstring(body)
-				if not fn then
-					notifyMsg(item.Title, tostring(loadErr), 3.5)
-					return
-				end
-				local okRun, runErr = pcall(fn)
-				if okRun then
-					notifyMsg(item.Title, "Executed successfully.", 2)
-				else
-					notifyMsg(item.Title, tostring(runErr), 3.5)
-				end
-			end)
+			runRemoteUrl(item.Title, item.Url)
 		end,
 	})
 end
 
--- Config Tab: Auto Scale UI, Config Manager, Auto Load & Unload controls
-ConfigTab:Section({ Title = "Device Screen Auto Scale" })
+ScriptsTab:Section({ Title = "FPS & Server Utilities" })
+
+ScriptsTab:Button({
+	Title = "Boost FPS (Local)",
+	Callback = function()
+		if unloaded then return end
+		pcall(function()
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 9e9
+			if settings() and settings().Rendering then
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+			end
+			for _, v in ipairs(Workspace:GetDescendants()) do
+				if v:IsA("BasePart") then
+					v.Material = Enum.Material.SmoothPlastic
+					v.Reflectance = 0
+				elseif v:IsA("Decal") or v:IsA("Texture") then
+					v.Transparency = 1
+				elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire") or v:IsA("Smoke") then
+					v.Enabled = false
+				end
+			end
+		end)
+		notifyMsg("Boost FPS", "Applied local FPS optimizations.", 2.5)
+	end,
+})
+
+ScriptsTab:Button({
+	Title = "Potato Graphics (Extreme)",
+	Callback = function()
+		if unloaded then return end
+		pcall(function()
+			for _, v in ipairs(Workspace:GetDescendants()) do
+				if v:IsA("PostEffect") or v:IsA("BloomEffect") or v:IsA("BlurEffect") or v:IsA("SunRaysEffect") or v:IsA("ColorCorrectionEffect") then
+					v.Enabled = false
+				elseif v:IsA("BasePart") and not (v.Parent and v.Parent:FindFirstChildOfClass("Humanoid")) then
+					v.CastShadow = false
+				end
+			end
+		end)
+		notifyMsg("Potato Graphics", "Disabled shadows & post-effects.", 2.5)
+	end,
+})
+
+ScriptsTab:Button({
+	Title = "Rejoin Server",
+	Callback = function()
+		if unloaded then return end
+		notifyMsg("Rejoin", "Rejoining current server...", 2)
+		pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, Player)
+		end)
+	end,
+})
+
+ScriptsTab:Button({
+	Title = "Server Hop",
+	Callback = function()
+		if unloaded then return end
+		notifyMsg("Server Hop", "Searching for another server...", 2.5)
+		task.spawn(function()
+			pcall(function()
+				local req = game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
+				local data = HttpService:JSONDecode(req)
+				if data and type(data.data) == "table" then
+					for _, srv in ipairs(data.data) do
+						if tostring(srv.id) ~= tostring(game.JobId) and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
+							TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, Player)
+							break
+						end
+					end
+				end
+			end)
+		end)
+	end,
+})
+
+-- Config Tab
+ConfigTab:Section({ Title = "Quick Float & Device Screen Scale" })
+UI.show_float_btn = ConfigTab:Toggle({
+	Title = "Show Silent Aim Float Button", Value = S.ShowFloatBtn,
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.ShowFloatBtn = v
+		buildFloatGui()
+	end,
+})
 UI.auto_ui_scale = ConfigTab:Toggle({
 	Title = "Auto Scale UI By Screen", Value = S.AutoUiScale,
 	Callback = function(v)
@@ -1603,6 +2342,7 @@ syncUiToState = function()
 	if unloaded then return end
 	syncingUi = true
 	setElemValue(UI.aim_toggle, S.Aim)
+	setElemValue(UI.aim_npc, S.TargetNpc)
 	setElemValue(UI.aim_hold, S.Hold)
 	setElemValue(UI.aim_part, S.Part)
 	setElemValue(UI.aim_mode, S.Mode)
@@ -1617,11 +2357,21 @@ syncUiToState = function()
 	setElemValue(UI.aim_fov_vis, S.ShowFov)
 	setElemValue(UI.aim_line_vis, S.ShowLine)
 
+	setElemValue(UI.silent_toggle, S.SilentAim)
+	setElemValue(UI.silent_npc, S.SilentNpc)
+	setElemValue(UI.silent_wall, S.SilentWall)
+	setElemValue(UI.silent_fov, tostring(S.SilentFov))
+	setElemValue(UI.silent_pred, tostring(S.SilentPred))
+	setElemValue(UI.silent_fov_vis, S.SilentShowFov)
+
 	setElemValue(UI.hitbox_parts, S.HitTarget)
 	setElemValue(UI.hitbox_input, tostring(S.HitScale))
 	setElemValue(UI.hitbox_toggle, S.Hitbox)
+	setElemValue(UI.hitbox_npc_toggle, S.HitNpc)
+	setElemValue(UI.hitbox_npc_scale, tostring(S.HitNpcScale))
 
 	setElemValue(UI.esp_toggle, S.Esp)
+	setElemValue(UI.esp_npc_toggle, S.EspNpc)
 	setElemValue(UI.esp_box, S.EspBox)
 	setElemValue(UI.esp_outline, S.EspOut)
 	setElemValue(UI.esp_filled, S.EspFill)
@@ -1630,6 +2380,7 @@ syncUiToState = function()
 	setElemValue(UI.esp_health, S.EspHp)
 	setElemValue(UI.esp_distance, S.EspDist)
 	setElemValue(UI.esp_max_distance, tostring(S.EspMax))
+	setElemValue(UI.esp_npc_max, tostring(S.EspNpcMax))
 
 	setElemValue(UI.jump_height_input, tostring(S.JumpPower))
 	setElemValue(UI.inf_jump_toggle, S.InfJ)
@@ -1648,10 +2399,25 @@ syncUiToState = function()
 	setElemValue(UI.float_toggle, S.Float)
 	setElemValue(UI.float_speed, tostring(S.FltSpd))
 
+	setElemValue(UI.safe_mode, S.SafeMode)
+	setElemValue(UI.safe_hp, tostring(S.SafeHpPct))
+	setElemValue(UI.safe_spd, tostring(S.SafeSpd))
+	setElemValue(UI.auto_drop, S.AutoDrop)
+	setElemValue(UI.drop_height, tostring(S.DropHeight))
+
+	setElemValue(UI.tp_player_toggle, S.TpPlayer)
+	setElemValue(UI.tp_player_name, S.SelectedPlayer)
+	setElemValue(UI.tp_npc_toggle, S.TpNpc)
+	setElemValue(UI.tp_npc_name, S.SelectedNpc)
+	setElemValue(UI.tp_height, tostring(S.TpHeight))
+	setElemValue(UI.tp_speed, tostring(S.TpSpd))
+
+	setElemValue(UI.show_float_btn, S.ShowFloatBtn)
 	setElemValue(UI.auto_ui_scale, S.AutoUiScale)
 	setElemValue(UI.ui_scale_mult, tostring(S.UiScaleMult))
 	setElemValue(UI.auto_load_toggle, S.AutoLoad)
 	setElemValue(UI.config_name_input, S.ConfigNameInput)
+	refreshFloatVisual()
 	syncingUi = false
 end
 
@@ -1665,6 +2431,7 @@ if S.AutoLoad then
 	end
 end
 
+buildFloatGui()
 stepJumpPower()
 applyAutoUiScale(true)
 
