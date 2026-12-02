@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Universal + Silent Aim + NPC + Safe/Drop + TP + Float + Scripts/FPS/Server)
+-- XStarXHub | WindUI Script (Universal + Silent Aim + NPC + Safe/Drop + TP + Float + Scripts/FPS/Server + FixLag Unload)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -14,10 +14,21 @@ local Lighting = game:GetService("Lighting")
 local Player = Players.LocalPlayer
 local unloaded = false
 local conns = {}
+local fixLagState = {
+	Window = nil,
+	Conns = {},
+}
 
 local function track(conn)
 	if conn then
 		table.insert(conns, conn)
+	end
+	return conn
+end
+
+local function trackFixLag(conn)
+	if conn then
+		table.insert(fixLagState.Conns, conn)
 	end
 	return conn
 end
@@ -196,6 +207,12 @@ track(Workspace.DescendantRemoving:Connect(function(desc)
 end))
 
 -- ================= UI ROOTS & AUTO SCALE =================
+local UI = {}
+local syncingUi = false
+local syncUiToState = function() end
+local notifyMsg = function() end
+local setElemValue = function() end
+
 local function getUiRoots()
 	local roots = {}
 	pcall(function()
@@ -293,6 +310,41 @@ local function clearUiScales()
 			end
 		end)
 	end
+end
+
+local function unloadFixLagOnly()
+	S.AutoUiScale = false
+	C.LastScale = nil
+	C.LastVp = Vector2.zero
+
+	if UI.auto_ui_scale then
+		syncingUi = true
+		setElemValue(UI.auto_ui_scale, false)
+		syncingUi = false
+	end
+
+	clearUiScales()
+
+	for i = #fixLagState.Conns, 1, -1 do
+		local conn = fixLagState.Conns[i]
+		pcall(function()
+			if conn then conn:Disconnect() end
+		end)
+		fixLagState.Conns[i] = nil
+	end
+
+	if fixLagState.Window then
+		pcall(function()
+			if type(fixLagState.Window.Destroy) == "function" then
+				fixLagState.Window:Destroy()
+			elseif type(fixLagState.Window.Close) == "function" then
+				fixLagState.Window:Close()
+			end
+		end)
+		fixLagState.Window = nil
+	end
+
+	notifyMsg("Fix Lag Unload", "Auto UI Scale set to OFF without unloading main hub.", 2.5)
 end
 
 -- ================= AIMBOT & SILENT AIM =================
@@ -1126,12 +1178,6 @@ track(Players.PlayerRemoving:Connect(function(plr)
 end))
 
 -- ================= FLOATING QUICK TOGGLE =================
-local UI = {}
-local syncingUi = false
-local syncUiToState = function() end
-local notifyMsg = function() end
-local setElemValue = function() end
-
 local function destroyFloatGui()
 	if C.FloatGui then
 		pcall(function() C.FloatGui:Destroy() end)
@@ -1592,6 +1638,12 @@ local function unloadHub()
 		conns[i] = nil
 	end
 
+	for i = #fixLagState.Conns, 1, -1 do
+		local c = fixLagState.Conns[i]
+		pcall(function() if c then c:Disconnect() end end)
+		fixLagState.Conns[i] = nil
+	end
+
 	restoreJumpPower()
 	cleanFly()
 	cleanFloat()
@@ -1601,6 +1653,13 @@ local function unloadHub()
 	clearAllEsp()
 	destroyFloatGui()
 	clearUiScales()
+
+	pcall(function()
+		if fixLagState.Window and fixLagState.Window.Destroy then
+			fixLagState.Window:Destroy()
+		end
+	end)
+	fixLagState.Window = nil
 
 	pcall(function()
 		if Window and Window.Destroy then
@@ -2197,6 +2256,13 @@ ScriptsTab:Button({
 				end
 			end)
 		end)
+	end,
+})
+
+ScriptsTab:Button({
+	Title = "Unload Fix Lag",
+	Callback = function()
+		unloadFixLagOnly()
 	end,
 })
 
