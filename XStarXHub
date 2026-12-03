@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Universal + Silent Aim + NPC + Safe/Drop + TP + Float + Scripts/FPS/Server + FixLag Unload)
+-- XStarXHub | WindUI Script (Universal + Silent Aim + NPC + Safe/Drop + TP + Float + Scripts/Server)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -9,26 +9,15 @@ local UIS = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
 local Workspace = game:GetService("Workspace")
 local TeleportService = game:GetService("TeleportService")
-local Lighting = game:GetService("Lighting")
 
 local Player = Players.LocalPlayer
 local unloaded = false
+local uiBootReady = false
 local conns = {}
-local fixLagState = {
-	Window = nil,
-	Conns = {},
-}
 
 local function track(conn)
 	if conn then
 		table.insert(conns, conn)
-	end
-	return conn
-end
-
-local function trackFixLag(conn)
-	if conn then
-		table.insert(fixLagState.Conns, conn)
 	end
 	return conn
 end
@@ -77,8 +66,8 @@ local S = {
 	ServerHopOrder = "Max to Min",
 	ServerHopTargetCount = 0,
 
-	ShowFloatBtn = true,
-	AutoUiScale = true,
+	ShowFloatBtn = false,
+	AutoUiScale = false,
 	UiScaleMult = 1.0,
 	AutoLoad = false,
 	AutoLoadName = "default",
@@ -215,6 +204,14 @@ local syncingUi = false
 local syncUiToState = function() end
 local notifyMsg = function() end
 local setElemValue = function() end
+local restoreNoClip = function() end
+local cleanFly = function() end
+local cleanFloat = function() end
+local resetHitbox = function() end
+local hideAimVis = function() end
+local hideSilentVis = function() end
+local hideAllEsp = function() end
+local refreshFloatVisual = function() end
 
 local function getUiRoots()
 	local roots = {}
@@ -280,6 +277,7 @@ end
 
 local function applyAutoUiScale(force)
 	if unloaded then return end
+	if not force and not S.AutoUiScale then return end
 	local vp = getViewportSize()
 	local targetScale = S.AutoUiScale and computeDeviceUiScale(vp) or math.clamp(parseNum(S.UiScaleMult, 1, 0.1), 0.25, 5.0)
 	if not force and vp == C.LastVp and C.LastScale == targetScale then return end
@@ -313,45 +311,53 @@ local function clearUiScales()
 			end
 		end)
 	end
+	C.LastScale = nil
 end
 
-local function unloadFixLagOnly()
-	S.AutoUiScale = false
-	C.LastScale = nil
-	C.LastVp = Vector2.zero
+-- Tắt mọi chức năng, giữ nguyên UI Scale
+local function disableAllFeatures(syncUi)
+	S.Aim = false
+	S.Hold = false
+	S.Holding = false
+	S.SilentAim = false
+	S.Hitbox = false
+	S.HitNpc = false
+	S.Esp = false
+	S.EspNpc = false
+	S.InfJ = false
+	S.NoClip = false
+	S.Fly = false
+	S.Tech = false
+	S.Cf = false
+	S.Float = false
+	S.SafeMode = false
+	S.AutoDrop = false
+	S.TpPlayer = false
+	S.TpNpc = false
 
-	if UI.auto_ui_scale then
-		syncingUi = true
-		setElemValue(UI.auto_ui_scale, false)
-		syncingUi = false
+	C.Locked = nil
+	C.SilentTarget = nil
+	C.SilentPos = nil
+	C.IsFleeing = false
+	C.IsDropping = false
+	C.TpTargetPart = nil
+
+	restoreNoClip()
+	cleanFly()
+	cleanFloat()
+	resetHitbox()
+	hideAimVis()
+	hideSilentVis()
+	hideAllEsp()
+	refreshFloatVisual()
+
+	if syncUi and not unloaded then
+		syncUiToState()
 	end
-
-	clearUiScales()
-
-	for i = #fixLagState.Conns, 1, -1 do
-		local conn = fixLagState.Conns[i]
-		pcall(function()
-			if conn then conn:Disconnect() end
-		end)
-		fixLagState.Conns[i] = nil
-	end
-
-	if fixLagState.Window then
-		pcall(function()
-			if type(fixLagState.Window.Destroy) == "function" then
-				fixLagState.Window:Destroy()
-			elseif type(fixLagState.Window.Close) == "function" then
-				fixLagState.Window:Close()
-			end
-		end)
-		fixLagState.Window = nil
-	end
-
-	notifyMsg("Fix Lag Unload", "Auto UI Scale set to OFF without unloading main hub.", 2.5)
 end
 
 -- ================= AIMBOT & SILENT AIM =================
-local function hideAimVis()
+hideAimVis = function()
 	pcall(function()
 		for _, d in ipairs({ C.Circle, C.Line, C.Box, C.Label }) do
 			if d then d.Visible = false end
@@ -359,7 +365,7 @@ local function hideAimVis()
 	end)
 end
 
-local function hideSilentVis()
+hideSilentVis = function()
 	pcall(function()
 		if C.SilentCircle then C.SilentCircle.Visible = false end
 	end)
@@ -573,14 +579,19 @@ local function stepAim(dt)
 end
 
 local function stepSilentAim()
-	if unloaded or not S.SilentAim then
+	if unloaded or S.SilentAim ~= true then
 		C.SilentTarget = nil
 		C.SilentPos = nil
 		hideSilentVis()
 		return
 	end
 	local cam = workspace.CurrentCamera
-	if not cam then return end
+	if not cam then
+		C.SilentTarget = nil
+		C.SilentPos = nil
+		hideSilentVis()
+		return
+	end
 	local myHRP = hrp()
 	local ctr = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
 	local rad = math.clamp(parseNum(S.SilentFov, 180, 1, 5000), 1, 5000)
@@ -588,7 +599,7 @@ local function stepSilentAim()
 	pcall(function()
 		C.SilentCircle = C.SilentCircle or mkDraw("Circle", { Thickness = 1.5, NumSides = 64, Radius = rad, Filled = false, Color = Color3.fromRGB(0, 230, 255), Transparency = 0.85, Visible = false, ZIndex = 6 })
 		if C.SilentCircle then
-			C.SilentCircle.Visible = S.SilentShowFov
+			C.SilentCircle.Visible = S.SilentAim == true and S.SilentShowFov == true
 			if C.SilentCircle.Visible then
 				C.SilentCircle.Radius = rad
 				C.SilentCircle.Position = ctr
@@ -632,7 +643,7 @@ if not getgenv().XStarX_SilentHooked then
 		if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" then return end
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-			if not unloaded and S.SilentAim and C.SilentTarget and C.SilentPos and (not checkcaller or not checkcaller()) then
+			if not unloaded and S.SilentAim == true and C.SilentTarget ~= nil and C.SilentPos ~= nil and (not checkcaller or not checkcaller()) then
 				local method = getnamecallmethod and getnamecallmethod() or ""
 				local args = { ... }
 				if (method == "Raycast" or method == "raycast") and self == Workspace then
@@ -656,7 +667,7 @@ if not getgenv().XStarX_SilentHooked then
 		if mouse then
 			local oldIndex
 			oldIndex = hookmetamethod(game, "__index", newcclosure(function(self, idx)
-				if not unloaded and S.SilentAim and C.SilentTarget and C.SilentPos and self == mouse and (not checkcaller or not checkcaller()) then
+				if not unloaded and S.SilentAim == true and C.SilentTarget ~= nil and C.SilentPos ~= nil and self == mouse and (not checkcaller or not checkcaller()) then
 					if idx == "Hit" or idx == "hit" then
 						return CFrame.new(C.SilentPos)
 					elseif idx == "Target" or idx == "target" then
@@ -707,7 +718,7 @@ local function expandPart(part, scale, baseSize)
 	end)
 end
 
-local function resetHitbox()
+resetHitbox = function()
 	for part in pairs(C.OrigParts) do
 		restorePart(part)
 	end
@@ -805,7 +816,7 @@ local function delEsp(o)
 	o.Ok = false
 end
 
-local function hideAllEsp()
+hideAllEsp = function()
 	for _, o in pairs(C.Esp) do hideEsp(o) end
 	for _, o in pairs(C.EspNpcs) do hideEsp(o) end
 end
@@ -944,7 +955,7 @@ local function restoreJumpPower()
 	C.OrigUseJumpPower = nil
 end
 
-local function restoreNoClip()
+restoreNoClip = function()
 	for part, canCol in pairs(C.NoClipOrig) do
 		if part and part.Parent then
 			pcall(function() part.CanCollide = canCol end)
@@ -978,7 +989,7 @@ local function stepNoClip()
 	end
 end
 
-local function cleanFly()
+cleanFly = function()
 	if C.FlyBV then pcall(function() C.FlyBV:Destroy() end); C.FlyBV = nil end
 	if C.FlyBG then pcall(function() C.FlyBG:Destroy() end); C.FlyBG = nil end
 	S.FlyU, S.FlyD = false, false
@@ -1028,7 +1039,7 @@ local function stepFly()
 	C.FlyBG.CFrame = cam.CFrame
 end
 
-local function cleanFloat()
+cleanFloat = function()
 	if C.FltBV then pcall(function() C.FltBV:Destroy() end); C.FltBV = nil end
 	S.FltU, S.FltD = false, false
 end
@@ -1237,26 +1248,28 @@ local function buildFloatGui()
 		end)
 
 		btn.MouseButton1Click:Connect(function()
-			if unloaded then return end
-			S.SilentAim = not S.SilentAim
-			btn.Text = "SilentAim: " .. (S.SilentAim and "ON" or "OFF")
-			btn.BackgroundColor3 = S.SilentAim and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
-			if not S.SilentAim then hideSilentVis() end
+			if unloaded or not uiBootReady then return end
+			S.SilentAim = (S.SilentAim ~= true)
+			if not S.SilentAim then
+				C.SilentTarget = nil
+				C.SilentPos = nil
+				hideSilentVis()
+			end
+			refreshFloatVisual()
 			if UI.silent_toggle then
-				syncingUi = true
 				setElemValue(UI.silent_toggle, S.SilentAim)
-				syncingUi = false
 			end
 		end)
 	end)
 end
 
-local function refreshFloatVisual()
+refreshFloatVisual = function()
 	if not C.FloatGui then return end
 	local btn = C.FloatGui:FindFirstChild("SilentAimFloat")
 	if btn and btn:IsA("TextButton") then
-		btn.Text = "SilentAim: " .. (S.SilentAim and "ON" or "OFF")
-		btn.BackgroundColor3 = S.SilentAim and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
+		local active = (S.SilentAim == true)
+		btn.Text = "SilentAim: " .. (active and "ON" or "OFF")
+		btn.BackgroundColor3 = active and Color3.fromRGB(0, 170, 120) or Color3.fromRGB(28, 28, 34)
 	end
 end
 
@@ -1441,12 +1454,17 @@ end
 
 setElemValue = function(elem, val)
 	if not elem then return end
+	local prev = syncingUi
+	syncingUi = true
 	pcall(function()
 		if type(elem.Set) == "function" then
 			elem:Set(val)
 		elseif type(elem.Select) == "function" then
 			elem:Select(val)
 		end
+	end)
+	task.defer(function()
+		syncingUi = prev
 	end)
 end
 
@@ -1486,7 +1504,7 @@ local function applyConfigData(tbl)
 	S.TrigMs = parseNum(tbl.TrigMs, S.TrigMs, 0)
 	if type(tbl.TargetNpc) == "boolean" then S.TargetNpc = tbl.TargetNpc end
 
-	if type(tbl.SilentAim) == "boolean" then S.SilentAim = tbl.SilentAim end
+	if type(tbl.SilentAim) == "boolean" then S.SilentAim = tbl.SilentAim else S.SilentAim = false end
 	if type(tbl.SilentNpc) == "boolean" then S.SilentNpc = tbl.SilentNpc end
 	if type(tbl.SilentWall) == "boolean" then S.SilentWall = tbl.SilentWall end
 	S.SilentPred = parseNum(tbl.SilentPred, S.SilentPred, 0)
@@ -1562,7 +1580,11 @@ local function applyConfigData(tbl)
 	if not S.Float then cleanFloat() end
 	stepJumpPower()
 	buildFloatGui()
-	applyAutoUiScale(true)
+	if S.AutoUiScale then
+		applyAutoUiScale(true)
+	else
+		clearUiScales()
+	end
 
 	syncUiToState()
 	return true
@@ -1679,31 +1701,11 @@ end
 -- ================= UNLOAD HUB =================
 local function unloadHub()
 	if unloaded then return end
+	disableAllFeatures(false)
 	unloaded = true
-
-	S.Aim = false
-	S.Hold = false
-	S.Holding = false
-	S.SilentAim = false
-	S.Hitbox = false
-	S.HitNpc = false
-	S.Esp = false
-	S.EspNpc = false
-	S.InfJ = false
-	S.NoClip = false
-	S.Fly = false
+	uiBootReady = false
 	S.AntiAfk = false
-	S.Tech = false
-	S.Cf = false
-	S.Float = false
-	S.SafeMode = false
-	S.AutoDrop = false
-	S.TpPlayer = false
-	S.TpNpc = false
 	S.AutoLoad = false
-	C.Locked = nil
-	C.SilentTarget = nil
-	C.SilentPos = nil
 
 	for i = #conns, 1, -1 do
 		local c = conns[i]
@@ -1711,28 +1713,10 @@ local function unloadHub()
 		conns[i] = nil
 	end
 
-	for i = #fixLagState.Conns, 1, -1 do
-		local c = fixLagState.Conns[i]
-		pcall(function() if c then c:Disconnect() end end)
-		fixLagState.Conns[i] = nil
-	end
-
 	restoreJumpPower()
-	cleanFly()
-	cleanFloat()
-	restoreNoClip()
-	resetHitbox()
 	destroyAimVis()
 	clearAllEsp()
 	destroyFloatGui()
-	clearUiScales()
-
-	pcall(function()
-		if fixLagState.Window and fixLagState.Window.Destroy then
-			fixLagState.Window:Destroy()
-		end
-	end)
-	fixLagState.Window = nil
 
 	pcall(function()
 		if Window and Window.Destroy then
@@ -1798,12 +1782,14 @@ end))
 track(RunService.RenderStepped:Connect(function(dt)
 	if unloaded then return end
 	pcall(function()
-		applyAutoUiScale(false)
+		if S.AutoUiScale then
+			applyAutoUiScale(false)
+		end
 		stepJumpPower()
 		stepSafeAndDrop(dt)
 		stepTp(dt)
 		if S.Aim then stepAim(dt) else hideAimVis() end
-		if S.SilentAim then stepSilentAim() else hideSilentVis() end
+		if S.SilentAim == true then stepSilentAim() else C.SilentTarget = nil; C.SilentPos = nil; hideSilentVis() end
 		updHitbox()
 		if S.Esp or S.EspNpc then updEsp() else hideAllEsp() end
 		stepNoClip()
@@ -1839,8 +1825,11 @@ loadMeta()
 local initialConfigs = listConfigs()
 S.SelectedConfig = table.find(initialConfigs, S.AutoLoadName) and S.AutoLoadName or (initialConfigs[1] or "default")
 S.ConfigNameInput = S.SelectedConfig
+S.SilentAim = false
 
 -- ================= UI CONTROLS (WINDUI) =================
+syncingUi = true
+
 local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
 local MovementTab = Window:Tab({ Title = "Movement Tech", Icon = "zap" })
@@ -1851,137 +1840,164 @@ local ConfigTab = Window:Tab({ Title = "Config", Icon = "settings" })
 -- Aimbot controls
 CombatTab:Section({ Title = "Aimbot" })
 UI.aim_toggle = CombatTab:Toggle({ Title = "Enable Aimbot", Value = S.Aim, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Aim = v; if not v then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Aim = (v == true); if not S.Aim then S.Holding = false; C.Locked = nil; hideAimVis() else updAimVis() end
 end })
+
 UI.aim_npc = CombatTab:Toggle({ Title = "Aimbot Target NPCs", Value = S.TargetNpc, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.TargetNpc = v; C.Locked = nil
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.TargetNpc = (v == true); C.Locked = nil
 end })
+
 UI.aim_hold = CombatTab:Toggle({ Title = "Aimbot Hold Mode (Q)", Value = S.Hold, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Hold = v; if not v then S.Holding = false end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Hold = (v == true); if not S.Hold then S.Holding = false end
 end })
+
 UI.aim_part = CombatTab:Dropdown({ Title = "Aim Part", Values = { "Head", "HumanoidRootPart", "UpperTorso" }, Value = S.Part, Callback = function(o)
-	if unloaded or syncingUi then return end
+	if unloaded or not uiBootReady or syncingUi then return end
 	S.Part = type(o) == "table" and (o[1] or "Head") or tostring(o or "Head")
 end })
+
 UI.aim_mode = CombatTab:Dropdown({ Title = "Priority", Values = { "Screen FOV", "3D Distance", "Lowest HP" }, Value = S.Mode, Callback = function(o)
-	if unloaded or syncingUi then return end
+	if unloaded or not uiBootReady or syncingUi then return end
 	S.Mode = type(o) == "table" and (o[1] or "Screen FOV") or tostring(o or "Screen FOV")
 end })
+
 UI.aim_fov = CombatTab:Input({
 	Title = "FOV Radius (px, decimal / unlimited)", Value = tostring(S.FovR), Placeholder = "e.g. 140 or 125.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.FovR = parseNum(v, S.FovR, 0.1); updAimVis()
 	end,
 })
+
 UI.aim_smooth = CombatTab:Input({
 	Title = "Smoothness (decimal / unlimited)", Value = tostring(S.Smooth), Placeholder = "e.g. 5 or 2.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.Smooth = parseNum(v, S.Smooth, 0.1)
 	end,
 })
+
 UI.aim_team = CombatTab:Toggle({
 	Title = "Team Check", Value = S.Team,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.Team = v
-		if v and C.Locked and typeof(C.Locked) == "Instance" and C.Locked:IsA("Player") and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team then
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.Team = (v == true)
+		if S.Team and C.Locked and typeof(C.Locked) == "Instance" and C.Locked:IsA("Player") and Player.Team and C.Locked.Team and C.Locked.Team == Player.Team then
 			C.Locked = nil
 		end
 	end,
 })
-UI.aim_wall = CombatTab:Toggle({ Title = "Wall Check", Value = S.Wall, Callback = function(v) if not unloaded and not syncingUi then S.Wall = v end end })
+
+UI.aim_wall = CombatTab:Toggle({ Title = "Wall Check", Value = S.Wall, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.Wall = (v == true) end end })
+
 UI.aim_sticky = CombatTab:Toggle({ Title = "Sticky Lock", Value = S.Sticky, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Sticky = v; if not v then C.Locked = nil end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Sticky = (v == true); if not S.Sticky then C.Locked = nil end
 end })
-UI.aim_pred = CombatTab:Toggle({ Title = "Prediction", Value = S.Pred, Callback = function(v) if not unloaded and not syncingUi then S.Pred = v end end })
+
+UI.aim_pred = CombatTab:Toggle({ Title = "Prediction", Value = S.Pred, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.Pred = (v == true) end end })
+
 UI.aim_pred_amount = CombatTab:Input({
 	Title = "Prediction Amount (decimal / unlimited)", Value = tostring(S.PredA), Placeholder = "e.g. 0.12 or 0.165",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.PredA = parseNum(v, S.PredA, 0)
 	end,
 })
-UI.aim_trig = CombatTab:Toggle({ Title = "Triggerbot", Value = S.Trig, Callback = function(v) if not unloaded and not syncingUi then S.Trig = v end end })
+
+UI.aim_trig = CombatTab:Toggle({ Title = "Triggerbot", Value = S.Trig, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.Trig = (v == true) end end })
+
 UI.aim_fov_vis = CombatTab:Toggle({ Title = "Show FOV Circle", Value = S.ShowFov, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.ShowFov = v; if not v and C.Circle then C.Circle.Visible = false end; updAimVis()
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.ShowFov = (v == true); if not S.ShowFov and C.Circle then C.Circle.Visible = false end; updAimVis()
 end })
+
 UI.aim_line_vis = CombatTab:Toggle({ Title = "Show Target Line", Value = S.ShowLine, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.ShowLine = v; if not v and C.Line then C.Line.Visible = false end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.ShowLine = (v == true); if not S.ShowLine and C.Line then C.Line.Visible = false end
 end })
 
 -- Silent Aim controls
 CombatTab:Section({ Title = "Silent Aim" })
-UI.silent_toggle = CombatTab:Toggle({ Title = "Enable Silent Aim", Value = S.SilentAim, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.SilentAim = v
-	if not v then C.SilentTarget = nil; C.SilentPos = nil; hideSilentVis() end
+UI.silent_toggle = CombatTab:Toggle({ Title = "Enable Silent Aim", Value = false, Callback = function(v)
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.SilentAim = (v == true)
+	if not S.SilentAim then
+		C.SilentTarget = nil
+		C.SilentPos = nil
+		hideSilentVis()
+	end
 	refreshFloatVisual()
 end })
+
 UI.silent_npc = CombatTab:Toggle({ Title = "Silent Aim Target NPCs", Value = S.SilentNpc, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.SilentNpc = v
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.SilentNpc = (v == true)
 end })
+
 UI.silent_wall = CombatTab:Toggle({ Title = "Silent Aim Wall Check", Value = S.SilentWall, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.SilentWall = v
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.SilentWall = (v == true)
 end })
+
 UI.silent_fov = CombatTab:Input({
 	Title = "Silent Aim FOV Radius", Value = tostring(S.SilentFov), Placeholder = "e.g. 180",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SilentFov = parseNum(v, S.SilentFov, 1, 5000)
 	end,
 })
+
 UI.silent_pred = CombatTab:Input({
 	Title = "Silent Aim Prediction", Value = tostring(S.SilentPred), Placeholder = "e.g. 0.12",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SilentPred = parseNum(v, S.SilentPred, 0)
 	end,
 })
+
 UI.silent_fov_vis = CombatTab:Toggle({ Title = "Show Silent Aim FOV", Value = S.SilentShowFov, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.SilentShowFov = v
-	if not v then hideSilentVis() end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.SilentShowFov = (v == true)
+	if not S.SilentShowFov then hideSilentVis() end
 end })
 
 -- Hitbox controls
 CombatTab:Section({ Title = "Hitbox Expander" })
 UI.hitbox_parts = CombatTab:Dropdown({ Title = "Hitbox Parts", Values = { "Both", "Head", "HumanoidRootPart" }, Value = S.HitTarget, Callback = function(o)
-	if unloaded or syncingUi then return end
+	if unloaded or not uiBootReady or syncingUi then return end
 	S.HitTarget = type(o) == "table" and (o[1] or "Both") or tostring(o or "Both")
 	updHitbox()
 end })
+
 UI.hitbox_input = CombatTab:Input({
 	Title = "Hitbox Size (x, decimal / unlimited)", Value = tostring(S.HitScale), Placeholder = "e.g. 1 or 4.5 or 25",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.HitScale = parseNum(v, S.HitScale, 0.1)
 		updHitbox()
 	end,
 })
+
 UI.hitbox_toggle = CombatTab:Toggle({ Title = "Enable Hitbox", Value = S.Hitbox, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Hitbox = v
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Hitbox = (v == true)
 	updHitbox()
 end })
+
 UI.hitbox_npc_toggle = CombatTab:Toggle({ Title = "Enable NPC Hitbox", Value = S.HitNpc, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.HitNpc = v
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.HitNpc = (v == true)
 	updHitbox()
 end })
+
 UI.hitbox_npc_scale = CombatTab:Input({
 	Title = "NPC Hitbox Size (x)", Value = tostring(S.HitNpcScale), Placeholder = "e.g. 6 or 15",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.HitNpcScale = parseNum(v, S.HitNpcScale, 0.1)
 		updHitbox()
 	end,
@@ -1990,31 +2006,41 @@ UI.hitbox_npc_scale = CombatTab:Input({
 -- ESP controls
 VisualsTab:Section({ Title = "ESP" })
 UI.esp_toggle = VisualsTab:Toggle({ Title = "Enable ESP", Value = S.Esp, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Esp = v; if v or S.EspNpc then updEsp() else hideAllEsp() end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Esp = (v == true); if S.Esp or S.EspNpc then updEsp() else hideAllEsp() end
 end })
+
 UI.esp_npc_toggle = VisualsTab:Toggle({ Title = "Enable NPC ESP", Value = S.EspNpc, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.EspNpc = v; if v or S.Esp then updEsp() else hideAllEsp() end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.EspNpc = (v == true); if S.EspNpc or S.Esp then updEsp() else hideAllEsp() end
 end })
-UI.esp_box = VisualsTab:Toggle({ Title = "Boxes", Value = S.EspBox, Callback = function(v) if not unloaded and not syncingUi then S.EspBox = v; refEsp() end end })
-UI.esp_outline = VisualsTab:Toggle({ Title = "Box Outline", Value = S.EspOut, Callback = function(v) if not unloaded and not syncingUi then S.EspOut = v; refEsp() end end })
-UI.esp_filled = VisualsTab:Toggle({ Title = "Filled Box", Value = S.EspFill, Callback = function(v) if not unloaded and not syncingUi then S.EspFill = v; refEsp() end end })
-UI.esp_tracers = VisualsTab:Toggle({ Title = "Tracers", Value = S.EspTrace, Callback = function(v) if not unloaded and not syncingUi then S.EspTrace = v; refEsp() end end })
-UI.esp_names = VisualsTab:Toggle({ Title = "Names", Value = S.EspName, Callback = function(v) if not unloaded and not syncingUi then S.EspName = v; refEsp() end end })
-UI.esp_health = VisualsTab:Toggle({ Title = "Health Bar", Value = S.EspHp, Callback = function(v) if not unloaded and not syncingUi then S.EspHp = v; refEsp() end end })
-UI.esp_distance = VisualsTab:Toggle({ Title = "Distance", Value = S.EspDist, Callback = function(v) if not unloaded and not syncingUi then S.EspDist = v; refEsp() end end })
+
+UI.esp_box = VisualsTab:Toggle({ Title = "Boxes", Value = S.EspBox, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspBox = (v == true); refEsp() end end })
+
+UI.esp_outline = VisualsTab:Toggle({ Title = "Box Outline", Value = S.EspOut, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspOut = (v == true); refEsp() end end })
+
+UI.esp_filled = VisualsTab:Toggle({ Title = "Filled Box", Value = S.EspFill, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspFill = (v == true); refEsp() end end })
+
+UI.esp_tracers = VisualsTab:Toggle({ Title = "Tracers", Value = S.EspTrace, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspTrace = (v == true); refEsp() end end })
+
+UI.esp_names = VisualsTab:Toggle({ Title = "Names", Value = S.EspName, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspName = (v == true); refEsp() end end })
+
+UI.esp_health = VisualsTab:Toggle({ Title = "Health Bar", Value = S.EspHp, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspHp = (v == true); refEsp() end end })
+
+UI.esp_distance = VisualsTab:Toggle({ Title = "Distance", Value = S.EspDist, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.EspDist = (v == true); refEsp() end end })
+
 UI.esp_max_distance = VisualsTab:Input({
 	Title = "Max Distance (studs, decimal / unlimited)", Value = tostring(S.EspMax), Placeholder = "e.g. 1000 or 2500.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.EspMax = parseNum(v, S.EspMax, 0.1); refEsp()
 	end,
 })
+
 UI.esp_npc_max = VisualsTab:Input({
 	Title = "NPC Max Distance (studs)", Value = tostring(S.EspNpcMax), Placeholder = "e.g. 1000",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.EspNpcMax = parseNum(v, S.EspNpcMax, 0.1); refEsp()
 	end,
 })
@@ -2024,40 +2050,45 @@ MovementTab:Section({ Title = "Jump / NoClip / Fly / Anti-AFK" })
 UI.jump_height_input = MovementTab:Input({
 	Title = "Jump Height (decimal / unlimited)", Value = tostring(S.JumpPower), Placeholder = "e.g. 50 or 100 or 150.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.JumpPower = parseNum(v, S.JumpPower, 0)
 		stepJumpPower()
 	end,
 })
-UI.inf_jump_toggle = MovementTab:Toggle({ Title = "Enable Infinite Jump", Value = S.InfJ, Callback = function(v) if not unloaded and not syncingUi then S.InfJ = v end end })
+
+UI.inf_jump_toggle = MovementTab:Toggle({ Title = "Enable Infinite Jump", Value = S.InfJ, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.InfJ = (v == true) end end })
+
 UI.noclip_toggle = MovementTab:Toggle({
 	Title = "Enable NoClip", Value = S.NoClip,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.NoClip = v
-		if not v then restoreNoClip() end
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.NoClip = (v == true)
+		if not S.NoClip then restoreNoClip() end
 	end,
 })
+
 UI.fly_toggle = MovementTab:Toggle({
 	Title = "Enable Fly", Value = S.Fly,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.Fly = v
-		if not v then cleanFly() end
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.Fly = (v == true)
+		if not S.Fly then cleanFly() end
 	end,
 })
+
 UI.fly_speed_input = MovementTab:Input({
 	Title = "Fly Speed (decimal / unlimited)", Value = tostring(S.FlySpd), Placeholder = "e.g. 60 or 120.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.FlySpd = parseNum(v, S.FlySpd, 0)
 	end,
 })
+
 UI.anti_afk_toggle = MovementTab:Toggle({
 	Title = "Enable Anti-AFK", Value = S.AntiAfk,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.AntiAfk = v
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.AntiAfk = (v == true)
 	end,
 })
 
@@ -2065,38 +2096,42 @@ MovementTab:Section({ Title = "CFrame Walkspeed" })
 UI.cframe_ws_input = MovementTab:Input({
 	Title = "CFrame Speed Amount (decimal / unlimited)", Value = tostring(S.CfSpd), Placeholder = "e.g. 50 or 75.5 or 9999",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.CfSpd = parseNum(v, S.CfSpd, 0)
 	end,
 })
-UI.cframe_ws_toggle = MovementTab:Toggle({ Title = "Enable CFrame Walkspeed", Value = S.Cf, Callback = function(v) if not unloaded and not syncingUi then S.Cf = v end end })
+
+UI.cframe_ws_toggle = MovementTab:Toggle({ Title = "Enable CFrame Walkspeed", Value = S.Cf, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.Cf = (v == true) end end })
 
 MovementTab:Section({ Title = "Float Tech" })
 UI.float_toggle = MovementTab:Toggle({ Title = "Enable Float", Value = S.Float, Callback = function(v)
-	if unloaded or syncingUi then return end
-	S.Float = v; if not v then cleanFloat() end
+	if unloaded or not uiBootReady or syncingUi then return end
+	S.Float = (v == true); if not S.Float then cleanFloat() end
 end })
+
 UI.float_speed = MovementTab:Input({
 	Title = "Float Speed (decimal / unlimited)", Value = tostring(S.FltSpd), Placeholder = "e.g. 50 or 32.5",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.FltSpd = parseNum(v, S.FltSpd, 0)
 	end,
 })
 
 MovementTab:Section({ Title = "Ultimate Tech" })
-UI.ultimate_toggle = MovementTab:Toggle({ Title = "Enable Ultimate Tech", Value = S.Tech, Callback = function(v) if not unloaded and not syncingUi then S.Tech = v end end })
+UI.ultimate_toggle = MovementTab:Toggle({ Title = "Enable Ultimate Tech", Value = S.Tech, Callback = function(v) if not unloaded and uiBootReady and not syncingUi then S.Tech = (v == true) end end })
+
 UI.ultimate_fling_vec = MovementTab:Input({
 	Title = "Fling Velocity (x,y,z, decimal / unlimited)", Value = "500, 100, 0", Placeholder = "e.g. 500, 100.5, 0",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.FlingVec = parseVec3(v, S.FlingVec)
 	end,
 })
+
 UI.ultimate_keybind = MovementTab:Keybind({
 	Title = "Ultimate Tech Keybind", Value = S.TechKey.Name,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		if typeof(v) == "EnumItem" then S.TechKey = v
 		elseif type(v) == "string" and v ~= "" then
 			local ok, kb = pcall(function() return Enum.KeyCode[v] end)
@@ -2110,37 +2145,41 @@ TeleportTab:Section({ Title = "Safe Mode & Auto Drop" })
 UI.safe_mode = TeleportTab:Toggle({
 	Title = "Safe Mode (Fly up on low HP)", Value = S.SafeMode,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.SafeMode = v
-		if not v then C.IsFleeing = false end
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.SafeMode = (v == true)
+		if not S.SafeMode then C.IsFleeing = false end
 	end,
 })
+
 UI.safe_hp = TeleportTab:Input({
 	Title = "Safe Mode HP Trigger (0.05 - 0.95)", Value = tostring(S.SafeHpPct), Placeholder = "e.g. 0.35",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SafeHpPct = parseNum(v, S.SafeHpPct, 0.05, 0.95)
 	end,
 })
+
 UI.safe_spd = TeleportTab:Input({
 	Title = "Safe Mode Ascend Speed", Value = tostring(S.SafeSpd), Placeholder = "e.g. 250",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SafeSpd = parseNum(v, S.SafeSpd, 10)
 	end,
 })
+
 UI.auto_drop = TeleportTab:Toggle({
 	Title = "Auto Drop (When too high)", Value = S.AutoDrop,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.AutoDrop = v
-		if not v then C.IsDropping = false end
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.AutoDrop = (v == true)
+		if not S.AutoDrop then C.IsDropping = false end
 	end,
 })
+
 UI.drop_height = TeleportTab:Input({
 	Title = "Auto Drop Height Threshold (Y)", Value = tostring(S.DropHeight), Placeholder = "e.g. 40000",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.DropHeight = parseNum(v, S.DropHeight, 100)
 	end,
 })
@@ -2149,53 +2188,59 @@ TeleportTab:Section({ Title = "Follow / Teleport Target" })
 UI.tp_player_toggle = TeleportTab:Toggle({
 	Title = "TP / Follow Player", Value = S.TpPlayer,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.TpPlayer = v
-		if v and S.TpNpc then
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.TpPlayer = (v == true)
+		if S.TpPlayer and S.TpNpc then
 			S.TpNpc = false
 			setElemValue(UI.tp_npc_toggle, false)
 		end
 	end,
 })
+
 UI.tp_player_name = TeleportTab:Input({
 	Title = "Target Player Name (blank = nearest)", Value = S.SelectedPlayer, Placeholder = "Username or leave empty",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SelectedPlayer = tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	end,
 })
+
 UI.tp_npc_toggle = TeleportTab:Toggle({
 	Title = "TP / Follow NPC", Value = S.TpNpc,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.TpNpc = v
-		if v and S.TpPlayer then
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.TpNpc = (v == true)
+		if S.TpNpc and S.TpPlayer then
 			S.TpPlayer = false
 			setElemValue(UI.tp_player_toggle, false)
 		end
 	end,
 })
+
 UI.tp_npc_name = TeleportTab:Input({
 	Title = "Target NPC Name (blank = nearest)", Value = S.SelectedNpc, Placeholder = "NPC model name or leave empty",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.SelectedNpc = tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	end,
 })
+
 UI.tp_height = TeleportTab:Input({
 	Title = "TP Height Offset (Y)", Value = tostring(S.TpHeight), Placeholder = "e.g. 12",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.TpHeight = parseNum(v, S.TpHeight)
 	end,
 })
+
 UI.tp_speed = TeleportTab:Input({
 	Title = "TP Move Speed", Value = tostring(S.TpSpd), Placeholder = "e.g. 250",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.TpSpd = parseNum(v, S.TpSpd, 10)
 	end,
 })
+
 TeleportTab:Button({
 	Title = "Rescan NPCs",
 	Callback = function()
@@ -2235,8 +2280,6 @@ local function runRemoteUrl(title, url)
 end
 
 local EXTERNAL_SCRIPTS = {
-	{ Title = "Fix Lag", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Fix%20Lag(Auto%20Update)" },
-	{ Title = "Aris Hub Fix Lag", Url = "https://vxezestudio.online/api/scripts/script_08os3FKhJ9BAg/stream/init" },
 	{ Title = "Auto Click", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click" },
 	{ Title = "Avatar Copier and Studio", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Avatar%20Copier%20Scripts" },
 	{ Title = "Bundles and Emote(7d7y Hub)", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script" },
@@ -2255,49 +2298,7 @@ for _, item in ipairs(EXTERNAL_SCRIPTS) do
 	})
 end
 
-ScriptsTab:Section({ Title = "FPS & Server Utilities" })
-
-ScriptsTab:Button({
-	Title = "Boost FPS (Local)",
-	Callback = function()
-		if unloaded then return end
-		pcall(function()
-			Lighting.GlobalShadows = false
-			Lighting.FogEnd = 9e9
-			if settings() and settings().Rendering then
-				settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-			end
-			for _, v in ipairs(Workspace:GetDescendants()) do
-				if v:IsA("BasePart") then
-					v.Material = Enum.Material.SmoothPlastic
-					v.Reflectance = 0
-				elseif v:IsA("Decal") or v:IsA("Texture") then
-					v.Transparency = 1
-				elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire") or v:IsA("Smoke") then
-					v.Enabled = false
-				end
-			end
-		end)
-		notifyMsg("Boost FPS", "Applied local FPS optimizations.", 2.5)
-	end,
-})
-
-ScriptsTab:Button({
-	Title = "Potato Graphics (Extreme)",
-	Callback = function()
-		if unloaded then return end
-		pcall(function()
-			for _, v in ipairs(Workspace:GetDescendants()) do
-				if v:IsA("PostEffect") or v:IsA("BloomEffect") or v:IsA("BlurEffect") or v:IsA("SunRaysEffect") or v:IsA("ColorCorrectionEffect") then
-					v.Enabled = false
-				elseif v:IsA("BasePart") and not (v.Parent and v.Parent:FindFirstChildOfClass("Humanoid")) then
-					v.CastShadow = false
-				end
-			end
-		end)
-		notifyMsg("Potato Graphics", "Disabled shadows & post-effects.", 2.5)
-	end,
-})
+ScriptsTab:Section({ Title = "Server Utilities" })
 
 ScriptsTab:Button({
 	Title = "Rejoin Server",
@@ -2315,7 +2316,7 @@ UI.server_hop_order = ScriptsTab:Dropdown({
 	Values = { "Max to Min", "Min to Max" },
 	Value = S.ServerHopOrder,
 	Callback = function(o)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.ServerHopOrder = type(o) == "table" and (o[1] or "Max to Min") or tostring(o or "Max to Min")
 	end,
 })
@@ -2325,7 +2326,7 @@ UI.server_hop_target = ScriptsTab:Input({
 	Value = tostring(S.ServerHopTargetCount),
 	Placeholder = "e.g. 0, 12, 24",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.ServerHopTargetCount = math.floor(parseNum(v, S.ServerHopTargetCount, 0))
 	end,
 })
@@ -2337,37 +2338,38 @@ ScriptsTab:Button({
 	end,
 })
 
-ScriptsTab:Button({
-	Title = "Unload Fix Lag",
-	Callback = function()
-		unloadFixLagOnly()
-	end,
-})
-
 -- Config Tab
 ConfigTab:Section({ Title = "Quick Float & Device Screen Scale" })
 UI.show_float_btn = ConfigTab:Toggle({
 	Title = "Show Silent Aim Float Button", Value = S.ShowFloatBtn,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.ShowFloatBtn = v
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.ShowFloatBtn = (v == true)
 		buildFloatGui()
 	end,
 })
+
 UI.auto_ui_scale = ConfigTab:Toggle({
 	Title = "Auto Scale UI By Screen", Value = S.AutoUiScale,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.AutoUiScale = v
-		applyAutoUiScale(true)
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.AutoUiScale = (v == true)
+		if S.AutoUiScale then
+			applyAutoUiScale(true)
+		else
+			clearUiScales()
+		end
 	end,
 })
+
 UI.ui_scale_mult = ConfigTab:Input({
 	Title = "UI Scale Multiplier (decimal / unlimited)", Value = tostring(S.UiScaleMult), Placeholder = "e.g. 1 or 1.15 or 0.85",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.UiScaleMult = parseNum(v, S.UiScaleMult, 0.1)
-		applyAutoUiScale(true)
+		if S.AutoUiScale then
+			applyAutoUiScale(true)
+		end
 	end,
 })
 
@@ -2375,7 +2377,7 @@ ConfigTab:Section({ Title = "Config Manager" })
 UI.config_name_input = ConfigTab:Input({
 	Title = "Config Name (Create / Save)", Value = S.ConfigNameInput, Placeholder = "e.g. default or rage",
 	Callback = function(v)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		S.ConfigNameInput = sanitizeCfgName(v)
 	end,
 })
@@ -2383,7 +2385,7 @@ UI.config_name_input = ConfigTab:Input({
 UI.config_dropdown = ConfigTab:Dropdown({
 	Title = "Select Config", Values = initialConfigs, Value = S.SelectedConfig,
 	Callback = function(o)
-		if unloaded or syncingUi then return end
+		if unloaded or not uiBootReady or syncingUi then return end
 		local chosen = sanitizeCfgName(type(o) == "table" and (o[1] or S.SelectedConfig) or (o or S.SelectedConfig))
 		S.SelectedConfig = chosen
 		S.ConfigNameInput = chosen
@@ -2458,19 +2460,19 @@ ConfigTab:Section({ Title = "Auto Load" })
 UI.auto_load_toggle = ConfigTab:Toggle({
 	Title = "Auto Load Selected Config", Value = S.AutoLoad,
 	Callback = function(v)
-		if unloaded or syncingUi then return end
-		S.AutoLoad = v
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.AutoLoad = (v == true)
 		local targetName = sanitizeCfgName(S.ConfigNameInput ~= "" and S.ConfigNameInput or S.SelectedConfig)
 		S.AutoLoadName = targetName
 		saveMeta()
-		if v then
+		if S.AutoLoad then
 			local ok, clean = saveConfig(targetName)
 			if ok then
 				refreshConfigDropdown(clean)
 				setElemValue(UI.config_name_input, clean)
 			end
 		end
-		notifyMsg("Auto Load", (v and "Saved & enabled auto load for '" or "Disabled (target '") .. S.AutoLoadName .. "')", 2.5)
+		notifyMsg("Auto Load", (S.AutoLoad and "Saved & enabled auto load for '" or "Disabled (target '") .. S.AutoLoadName .. "')", 2.5)
 	end,
 })
 
@@ -2484,6 +2486,7 @@ ConfigTab:Button({
 
 syncUiToState = function()
 	if unloaded then return end
+	local prev = syncingUi
 	syncingUi = true
 	setElemValue(UI.aim_toggle, S.Aim)
 	setElemValue(UI.aim_npc, S.TargetNpc)
@@ -2501,7 +2504,7 @@ syncUiToState = function()
 	setElemValue(UI.aim_fov_vis, S.ShowFov)
 	setElemValue(UI.aim_line_vis, S.ShowLine)
 
-	setElemValue(UI.silent_toggle, S.SilentAim)
+	setElemValue(UI.silent_toggle, S.SilentAim == true)
 	setElemValue(UI.silent_npc, S.SilentNpc)
 	setElemValue(UI.silent_wall, S.SilentWall)
 	setElemValue(UI.silent_fov, tostring(S.SilentFov))
@@ -2565,7 +2568,9 @@ syncUiToState = function()
 	setElemValue(UI.auto_load_toggle, S.AutoLoad)
 	setElemValue(UI.config_name_input, S.ConfigNameInput)
 	refreshFloatVisual()
-	syncingUi = false
+	task.defer(function()
+		syncingUi = prev
+	end)
 end
 
 -- Boot auto-load if enabled
@@ -2578,8 +2583,27 @@ if S.AutoLoad then
 	end
 end
 
+-- Luôn giữ Silent Aim OFF lúc mới mở hub để tránh tự bật ngoài ý muốn
+S.SilentAim = false
+C.SilentTarget = nil
+C.SilentPos = nil
+hideSilentVis()
+syncUiToState()
+
 buildFloatGui()
 stepJumpPower()
-applyAutoUiScale(true)
+if S.AutoUiScale then
+	applyAutoUiScale(true)
+else
+	clearUiScales()
+end
+
+task.defer(function()
+	if not unloaded then
+		uiBootReady = true
+		syncingUi = false
+		refreshFloatVisual()
+	end
+end)
 
 print("XStarXHub (WindUI) loaded")
