@@ -74,6 +74,9 @@ local S = {
 
 	TpPlayer = false, TpNpc = false, TpHeight = 12, TpSpd = 250, SelectedPlayer = "", SelectedNpc = "",
 
+	ServerHopOrder = "Max to Min",
+	ServerHopTargetCount = 0,
+
 	ShowFloatBtn = true,
 	AutoUiScale = true,
 	UiScaleMult = 1.0,
@@ -1317,6 +1320,7 @@ local function serializeState()
 		AutoDrop = S.AutoDrop, DropHeight = S.DropHeight, DropSpd = S.DropSpd,
 		TpPlayer = S.TpPlayer, TpNpc = S.TpNpc, TpHeight = S.TpHeight, TpSpd = S.TpSpd,
 		SelectedPlayer = S.SelectedPlayer, SelectedNpc = S.SelectedNpc,
+		ServerHopOrder = S.ServerHopOrder, ServerHopTargetCount = S.ServerHopTargetCount,
 		ShowFloatBtn = S.ShowFloatBtn,
 		AutoUiScale = S.AutoUiScale, UiScaleMult = S.UiScaleMult,
 	}
@@ -1542,6 +1546,9 @@ local function applyConfigData(tbl)
 	if type(tbl.SelectedPlayer) == "string" then S.SelectedPlayer = tbl.SelectedPlayer end
 	if type(tbl.SelectedNpc) == "string" then S.SelectedNpc = tbl.SelectedNpc end
 
+	if type(tbl.ServerHopOrder) == "string" then S.ServerHopOrder = tbl.ServerHopOrder end
+	S.ServerHopTargetCount = math.floor(parseNum(tbl.ServerHopTargetCount, S.ServerHopTargetCount, 0))
+
 	if type(tbl.ShowFloatBtn) == "boolean" then S.ShowFloatBtn = tbl.ShowFloatBtn end
 	if type(tbl.AutoUiScale) == "boolean" then S.AutoUiScale = tbl.AutoUiScale end
 	S.UiScaleMult = parseNum(tbl.UiScaleMult, S.UiScaleMult, 0.1)
@@ -1600,6 +1607,72 @@ notifyMsg = function(title, content, duration)
 				Duration = duration or 3,
 			})
 		end
+	end)
+end
+
+-- ================= SERVER HOP (MAX -> MIN) =================
+local function pickServerFromList(servers, orderMode, targetCount)
+	if type(servers) ~= "table" then return nil end
+	local candidates = {}
+	for _, srv in ipairs(servers) do
+		local playing = tonumber(srv.playing)
+		local maxPlayers = tonumber(srv.maxPlayers)
+		if tostring(srv.id) ~= tostring(game.JobId) and playing and maxPlayers and playing < maxPlayers then
+			table.insert(candidates, {
+				id = srv.id,
+				playing = playing,
+				maxPlayers = maxPlayers,
+			})
+		end
+	end
+	if #candidates == 0 then return nil end
+
+	local tCount = math.floor(parseNum(targetCount, 0, 0))
+	table.sort(candidates, function(a, b)
+		if tCount > 0 then
+			local da = math.abs(a.playing - tCount)
+			local db = math.abs(b.playing - tCount)
+			if da ~= db then
+				return da < db
+			end
+		end
+		if orderMode == "Min to Max" then
+			if a.playing ~= b.playing then
+				return a.playing < b.playing
+			end
+			return a.maxPlayers < b.maxPlayers
+		else
+			if a.playing ~= b.playing then
+				return a.playing > b.playing
+			end
+			return a.maxPlayers > b.maxPlayers
+		end
+	end)
+
+	return candidates[1]
+end
+
+local function doServerHop()
+	if unloaded then return end
+	local mode = S.ServerHopOrder or "Max to Min"
+	local tCount = math.floor(parseNum(S.ServerHopTargetCount, 0, 0))
+	local label = tCount > 0 and ("Target ~" .. tostring(tCount)) or mode
+	notifyMsg("Server Hop", "Searching server (" .. label .. ")...", 2.5)
+
+	task.spawn(function()
+		pcall(function()
+			local sortParam = (mode == "Min to Max") and "Asc" or "Desc"
+			local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=" .. sortParam .. "&limit=100"
+			local req = game:HttpGet(url)
+			local data = HttpService:JSONDecode(req)
+			local chosen = pickServerFromList(data and data.data, mode, tCount)
+			if chosen then
+				notifyMsg("Server Hop", "Joining (" .. tostring(chosen.playing) .. "/" .. tostring(chosen.maxPlayers) .. ")", 2.5)
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, chosen.id, Player)
+			else
+				notifyMsg("Server Hop", "No available server found.", 3)
+			end
+		end)
 	end)
 end
 
@@ -2237,25 +2310,30 @@ ScriptsTab:Button({
 	end,
 })
 
+UI.server_hop_order = ScriptsTab:Dropdown({
+	Title = "Server Hop Sort (Max -> Min)",
+	Values = { "Max to Min", "Min to Max" },
+	Value = S.ServerHopOrder,
+	Callback = function(o)
+		if unloaded or syncingUi then return end
+		S.ServerHopOrder = type(o) == "table" and (o[1] or "Max to Min") or tostring(o or "Max to Min")
+	end,
+})
+
+UI.server_hop_target = ScriptsTab:Input({
+	Title = "Target Player Count (0 = Max->Min)",
+	Value = tostring(S.ServerHopTargetCount),
+	Placeholder = "e.g. 0, 12, 24",
+	Callback = function(v)
+		if unloaded or syncingUi then return end
+		S.ServerHopTargetCount = math.floor(parseNum(v, S.ServerHopTargetCount, 0))
+	end,
+})
+
 ScriptsTab:Button({
 	Title = "Server Hop",
 	Callback = function()
-		if unloaded then return end
-		notifyMsg("Server Hop", "Searching for another server...", 2.5)
-		task.spawn(function()
-			pcall(function()
-				local req = game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
-				local data = HttpService:JSONDecode(req)
-				if data and type(data.data) == "table" then
-					for _, srv in ipairs(data.data) do
-						if tostring(srv.id) ~= tostring(game.JobId) and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
-							TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, Player)
-							break
-						end
-					end
-				end
-			end)
-		end)
+		doServerHop()
 	end,
 })
 
@@ -2477,6 +2555,9 @@ syncUiToState = function()
 	setElemValue(UI.tp_npc_name, S.SelectedNpc)
 	setElemValue(UI.tp_height, tostring(S.TpHeight))
 	setElemValue(UI.tp_speed, tostring(S.TpSpd))
+
+	setElemValue(UI.server_hop_order, S.ServerHopOrder)
+	setElemValue(UI.server_hop_target, tostring(S.ServerHopTargetCount))
 
 	setElemValue(UI.show_float_btn, S.ShowFloatBtn)
 	setElemValue(UI.auto_ui_scale, S.AutoUiScale)
