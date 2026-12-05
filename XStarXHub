@@ -1,4 +1,4 @@
--- XStarXHub | WindUI Script (Universal + NPC + Safe/Drop + TP + Float + Scripts/Server + Spectate + Lock CFrame)
+-- XStarXHub | WindUI Script (Universal + NPC + Safe/Drop + TP + Float + Shaders + Scripts/Server + Spectate + Lock CFrame)
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local CoreGui = game:GetService("CoreGui")
@@ -14,6 +14,8 @@ local Player = Players.LocalPlayer
 local unloaded = false
 local uiBootReady = false
 local conns = {}
+
+local SHADER_URL = "https://raw.githubusercontent.com/randomstring0/pshade-ultimate/refs/heads/main/src/back.json"
 
 local function track(conn)
 	if conn then
@@ -65,6 +67,9 @@ local S = {
 
 	TpPlayer = false, TpNpc = false, TpHeight = 12, TpSpd = 250, SelectedPlayer = "", SelectedNpc = "",
 
+	ShadersEnabled = false,
+	ShadersAutoRun = false,
+
 	ServerHopOrder = "Max to Min",
 	ServerHopTargetCount = 0,
 
@@ -84,6 +89,9 @@ local C = {
 	IsFleeing = false, IsDropping = false,
 	TpActive = false, TpTargetPart = nil,
 	CachedNpcs = {},
+	ShadersLoadedOnce = false,
+	ShaderJsonRaw = nil,
+	ShaderJsonData = nil,
 	Circle = nil, Line = nil, Box = nil, Label = nil,
 	MemConfigs = {}, MemMeta = { AutoLoad = false, AutoLoadName = "default" },
 	LastVp = Vector2.zero, LastScale = nil,
@@ -211,6 +219,7 @@ local hideAimVis = function() end
 local hideAllEsp = function() end
 local resetSpectateCamera = function() end
 local stepSpectate = function() end
+local launchShaderConfig = function() end
 
 local function getUiRoots()
 	local roots = {}
@@ -411,6 +420,7 @@ local function disableAllFeatures(syncUi)
 	S.AutoDrop = false
 	S.TpPlayer = false
 	S.TpNpc = false
+	S.ShadersEnabled = false
 
 	C.Locked = nil
 	C.IsFleeing = false
@@ -1228,6 +1238,7 @@ local function serializeState()
 		AutoDrop = S.AutoDrop, DropHeight = S.DropHeight, DropSpd = S.DropSpd,
 		TpPlayer = S.TpPlayer, TpNpc = S.TpNpc, TpHeight = S.TpHeight, TpSpd = S.TpSpd,
 		SelectedPlayer = S.SelectedPlayer, SelectedNpc = S.SelectedNpc,
+		ShadersEnabled = S.ShadersEnabled, ShadersAutoRun = S.ShadersAutoRun,
 		ServerHopOrder = S.ServerHopOrder, ServerHopTargetCount = S.ServerHopTargetCount,
 		AutoUiScale = S.AutoUiScale, UiScaleMult = S.UiScaleMult,
 	}
@@ -1455,6 +1466,9 @@ local function applyConfigData(tbl)
 	if type(tbl.SelectedPlayer) == "string" then S.SelectedPlayer = tbl.SelectedPlayer end
 	if type(tbl.SelectedNpc) == "string" then S.SelectedNpc = tbl.SelectedNpc end
 
+	if type(tbl.ShadersEnabled) == "boolean" then S.ShadersEnabled = tbl.ShadersEnabled end
+	if type(tbl.ShadersAutoRun) == "boolean" then S.ShadersAutoRun = tbl.ShadersAutoRun end
+
 	if type(tbl.ServerHopOrder) == "string" then S.ServerHopOrder = tbl.ServerHopOrder end
 	S.ServerHopTargetCount = math.floor(parseNum(tbl.ServerHopTargetCount, S.ServerHopTargetCount, 0))
 
@@ -1518,6 +1532,75 @@ notifyMsg = function(title, content, duration)
 				Duration = duration or 3,
 			})
 		end
+	end)
+end
+
+-- ================= SHADERS & REMOTE RUNNER =================
+local function fetchShaderJson(title, url, onSuccess)
+	if unloaded then return end
+	task.spawn(function()
+		local okFetch, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if not okFetch or type(body) ~= "string" or body == "" then
+			notifyMsg(title, "Failed to fetch shader JSON.", 3)
+			return
+		end
+		local okDecode, decoded = pcall(function()
+			return HttpService:JSONDecode(body)
+		end)
+		if not okDecode or type(decoded) ~= "table" then
+			notifyMsg(title, "Invalid shader JSON format.", 3.5)
+			return
+		end
+		C.ShaderJsonRaw = body
+		C.ShaderJsonData = decoded
+		if onSuccess then onSuccess(decoded) end
+		notifyMsg(title, "Loaded shader JSON successfully.", 2.5)
+	end)
+end
+
+local function runRemoteUrl(title, url, onSuccess)
+	if unloaded then return end
+	if url == SHADER_URL then
+		fetchShaderJson(title, url, onSuccess)
+		return
+	end
+	task.spawn(function()
+		local okFetch, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if not okFetch or type(body) ~= "string" or body == "" then
+			notifyMsg(title, "Failed to fetch script.", 3)
+			return
+		end
+		local fn, loadErr = loadstring(body)
+		if not fn then
+			notifyMsg(title, tostring(loadErr), 3.5)
+			return
+		end
+		local okRun, runErr = pcall(fn)
+		if okRun then
+			if onSuccess then onSuccess() end
+			notifyMsg(title, "Executed successfully.", 2)
+		else
+			notifyMsg(title, tostring(runErr), 3.5)
+		end
+	end)
+end
+
+launchShaderConfig = function(forceReload)
+	if unloaded then return end
+	if C.ShadersLoadedOnce and not forceReload then
+		S.ShadersEnabled = true
+		setElemValue(UI.shaders_enable_toggle, true)
+		notifyMsg("Shaders", "Shader JSON is already loaded.", 2)
+		return
+	end
+	fetchShaderJson("Shaders", SHADER_URL, function()
+		C.ShadersLoadedOnce = true
+		S.ShadersEnabled = true
+		setElemValue(UI.shaders_enable_toggle, true)
 	end)
 end
 
@@ -1726,6 +1809,7 @@ local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
 local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
 local MovementTab = Window:Tab({ Title = "Movement Tech", Icon = "zap" })
 local TeleportTab = Window:Tab({ Title = "Teleport & Safety", Icon = "navigation" })
+local ShadersTab = Window:Tab({ Title = "Shaders", Icon = "sun" })
 local ScriptsTab = Window:Tab({ Title = "Scripts", Icon = "code" })
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "settings" })
 
@@ -2162,32 +2246,48 @@ TeleportTab:Button({
 	end,
 })
 
+-- Shaders Tab
+ShadersTab:Section({ Title = "Shader JSON Config" })
+
+UI.shaders_enable_toggle = ShadersTab:Toggle({
+	Title = "Enable Shaders",
+	Value = S.ShadersEnabled,
+	Callback = function(v)
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.ShadersEnabled = (v == true)
+		if S.ShadersEnabled then
+			launchShaderConfig(false)
+		else
+			notifyMsg("Shaders", "Shaders state set to off.", 2)
+		end
+	end,
+})
+
+ShadersTab:Toggle({
+	Title = "Auto Run Shaders On Hub Load",
+	Value = S.ShadersAutoRun,
+	Callback = function(v)
+		if unloaded or not uiBootReady or syncingUi then return end
+		S.ShadersAutoRun = (v == true)
+	end,
+})
+
+ShadersTab:Button({
+	Title = "Load Shader JSON",
+	Callback = function()
+		launchShaderConfig(false)
+	end,
+})
+
+ShadersTab:Button({
+	Title = "Reload Shader JSON",
+	Callback = function()
+		launchShaderConfig(true)
+	end,
+})
+
 -- Scripts Tab
 ScriptsTab:Section({ Title = "External Scripts" })
-
-local function runRemoteUrl(title, url)
-	if unloaded then return end
-	task.spawn(function()
-		local okFetch, body = pcall(function()
-			return game:HttpGet(url)
-		end)
-		if not okFetch or type(body) ~= "string" or body == "" then
-			notifyMsg(title, "Failed to fetch script.", 3)
-			return
-		end
-		local fn, loadErr = loadstring(body)
-		if not fn then
-			notifyMsg(title, tostring(loadErr), 3.5)
-			return
-		end
-		local okRun, runErr = pcall(fn)
-		if okRun then
-			notifyMsg(title, "Executed successfully.", 2)
-		else
-			notifyMsg(title, tostring(runErr), 3.5)
-		end
-	end)
-end
 
 local EXTERNAL_SCRIPTS = {
 	{ Title = "Auto Click", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Auto%20Click" },
@@ -2196,6 +2296,7 @@ local EXTERNAL_SCRIPTS = {
 	{ Title = "Bundles and Emote 2(Bundles Free)", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Emote%20and%20Bundles%20Script%202" },
 	{ Title = "Free Cam", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Free%20Cam%20Scripts" },
 	{ Title = "Save Position", Url = "https://raw.githubusercontent.com/b29992041-prog/My-Scripts/refs/heads/main/Save%20Position%20Scripts" },
+	{ Title = "Shader JSON (back.json)", Url = SHADER_URL },
 	{ Title = "Infinite Yield", Url = "https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source" },
 }
 
@@ -2457,6 +2558,8 @@ syncUiToState = function()
 	setElemValue(UI.tp_height, tostring(S.TpHeight))
 	setElemValue(UI.tp_speed, tostring(S.TpSpd))
 
+	setElemValue(UI.shaders_enable_toggle, S.ShadersEnabled)
+
 	setElemValue(UI.server_hop_order, S.ServerHopOrder)
 	setElemValue(UI.server_hop_target, tostring(S.ServerHopTargetCount))
 
@@ -2486,6 +2589,14 @@ if S.AutoUiScale then
 	applyAutoUiScale(true)
 else
 	clearUiScales()
+end
+
+if S.ShadersAutoRun or S.ShadersEnabled then
+	task.defer(function()
+		if not unloaded then
+			launchShaderConfig(false)
+		end
+	end)
 end
 
 task.defer(function()
